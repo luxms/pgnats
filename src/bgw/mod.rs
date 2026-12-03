@@ -1,8 +1,8 @@
 use pgrx::{
-    PgLwLock, PgSharedMemoryInitialization,
     bgworkers::{BackgroundWorkerBuilder, BgWorkerStartTime},
     pg_shmem_init,
     prelude::*,
+    PgLwLock,
 };
 
 use crate::{bgw::ring_queue::RingQueue, constants::EXTENSION_NAME};
@@ -63,8 +63,9 @@ extension_sql!(
     requires = ["create_subscriptions_table"]
 );
 
+// SAFETY: this extension owns the unique, namespaced shared-memory lock name.
 pub static LAUNCHER_MESSAGE_BUS: PgLwLock<RingQueue<MESSAGE_BUS_SIZE>> =
-    PgLwLock::new(c"pgnats_launcher_message_bus");
+    unsafe { PgLwLock::new(c"pgnats_launcher_message_bus") };
 
 pub fn init_background_worker_launcher() {
     pg_shmem_init!(LAUNCHER_MESSAGE_BUS);

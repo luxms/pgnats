@@ -4,7 +4,7 @@
 
 %{!?version:    %define version %{VERSION}}
 %{!?release:    %define release %(date +%%Y%%m%%d)}
-%{!?pg_ver:     %define pg_ver 13}
+%{!?pg_ver:     %define pg_ver 15}
 
 %if 0%{?redos}   == 07
 %define          dist .redos%{redos_ver}

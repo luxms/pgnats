@@ -10,6 +10,8 @@ enabling:
 - Object Store operations (uploading, downloading, deleting files) from SQL
 - Works on Postgres Cluster
 
+Supports PostgreSQL 15–18; PostgreSQL 15 is the default build target. PostgreSQL 14 and older are no longer supported.
+
 ## ⚙️ Install
 
 See [INSTALL.md](INSTALL.md) for instructions on how to install required system dependencies.
@@ -66,7 +68,7 @@ cargo pgrx test
 
 ## 🦀 Minimum supported Rust version
 
-- `Rust 1.88.0`
+- `Rust 1.99.1`
 
 ## 📚 Documentation
 

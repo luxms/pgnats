@@ -18,7 +18,9 @@ pub fn fetch_database_oids() -> Vec<sys::Oid> {
         let mut tup = sys::heap_getnext(scan, sys::ScanDirection::ForwardScanDirection);
 
         while !tup.is_null() {
-            let pgdb = &*(sys::GETSTRUCT(tup) as sys::Form_pg_database);
+            let pgdb = &*sys::GETSTRUCT!(tup)
+                .get()
+                .cast::<sys::FormData_pg_database>();
 
             if pgdb.datallowconn && !pgdb.datistemplate {
                 workers.push(pgdb.oid);

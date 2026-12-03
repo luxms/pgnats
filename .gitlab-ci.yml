@@ -45,12 +45,16 @@ include:
 
 linter:
   stage: test
+  parallel:
+    matrix:
+      - PG_VERSION: ["15", "16", "17", "18"]
   before_script:
     - dnf config-manager --add-repo https://devrepo.spb.luxms.com/luxms-thirdparty/el/9/x86_64/
   script:
-    - dnf -y install cargo cargo-pgrx clippy rustfmt bison flex zlib-devel clang llvm-devel readline-devel openssl-devel
-    - cargo pgrx init --pg14 download
-    - cargo clippy -- -D warnings
+    - dnf -y install cargo cargo-pgrx clippy rustfmt bison flex zlib-devel clang llvm-devel readline-devel openssl-devel libicu-devel git curl xz
+    - bash ci/install-toolchain.sh
+    - cargo pgrx init --pg${PG_VERSION} download
+    - cargo clippy --locked --no-default-features --features "pg${PG_VERSION},kv,object_store,sub" -- -D warnings
 
 buildRpm:
   stage: build
@@ -80,8 +84,9 @@ buildRpm:
                    dnf config-manager --add-repo https://devrepo.spb.luxms.com/luxms-thirdparty/el/10/x86_64/;;
       esac
   script:
-    - tar -zcf ../pgsql-nats-v${VERSION}.tar.gz ./*
+    - tar -zcf ../pgsql-nats-v${VERSION}.tar.gz ./* ./.cargo ./.cargo-pgrx-version
     - dnf builddep -y ./pkgBuild/RPM/${CI_PROJECT_NAME}.spec -D "version ${VERSION}" -D "pg_ver ${PG_VERSION}"
+    - bash ci/install-toolchain.sh
     - rpmbuild -bb ./pkgBuild/RPM/${CI_PROJECT_NAME}.spec
       --define "_topdir $(pwd)"
       --define "_sourcedir $(pwd)/../"
@@ -127,8 +132,7 @@ buildALSE:
     - echo "deb https://devrepo.spb.luxms.com/luxms-thirdparty/alse ${ALSE_VER}_x86-64 main" >> /etc/apt/sources.list.d/luxmsbi.list
     - apt update
     - echo yes | mk-build-deps -ri -t "apt -o=Debug::pkgProblemResolver=yes --no-install-recommends --no-install-suggests"
-    - curl -sL https://devrepo.spb.luxms.com/rust/rust-1.92.0-x86_64-unknown-linux-gnu.tar.gz | tar -zx
-    - ./rust-1.92.0-x86_64-unknown-linux-gnu/install.sh
+    - bash ci/install-toolchain.sh
     - echo "${GPG_ALSE}" | gpg --batch --import
     - echo "${GPG_ALSE_PASS}">GPG_PASS
   script:
@@ -161,10 +165,9 @@ buildAlt10:
     - mv ./pkgBuild/ALT/alt.apt-preference /etc/apt/preferences.d/libpq5
     - apt-get update
     - apt-get install -y $(rpmspec -q --buildrequires ./pkgBuild/ALT/${CI_PROJECT_NAME}.spec -D "version ${VERSION}")
-    - curl -sL https://devrepo.spb.luxms.com/rust/rust-1.92.0-x86_64-unknown-linux-gnu.tar.gz | tar -zx
-    - ./rust-1.92.0-x86_64-unknown-linux-gnu/install.sh
+    - bash ci/install-toolchain.sh
   script:
-    - tar -zcf ../pgsql-nats-v${VERSION}.tar.gz ./*
+    - tar -zcf ../pgsql-nats-v${VERSION}.tar.gz ./* ./.cargo ./.cargo-pgrx-version
     - rpmbuild -bb ./pkgBuild/ALT/${CI_PROJECT_NAME}.spec
       --define "_topdir $(pwd)"
       --define "_sourcedir $(pwd)/../"
@@ -185,11 +188,10 @@ buildRpmMosOS:
   before_script:
     - zypper ar -G https://katello.spb.luxms.com/pulp/content/Luxms/Library/custom/mosos15/pgsql${PG_VER}/ pgsql
     - zypper ar -G https://devrepo.spb.luxms.com/luxms-thirdparty/mosos/15.5/x86_64/ luxmsbi
-    - curl -sL https://devrepo.spb.luxms.com/rust/rust-1.92.0-x86_64-unknown-linux-gnu.tar.gz | tar -zx
-    - ./rust-1.92.0-x86_64-unknown-linux-gnu/install.sh
   script:
-    - tar -zcf ../pgsql-nats-v${VERSION}.tar.gz ./*
+    - tar -zcf ../pgsql-nats-v${VERSION}.tar.gz ./* ./.cargo ./.cargo-pgrx-version
     - zypper install -y $(rpmspec -q --buildrequires ./pkgBuild/RPM/${CI_PROJECT_NAME}.spec -D "version ${VERSION}" -D "pg_ver ${PG_VER}")
+    - bash ci/install-toolchain.sh
     - rpmbuild -bb ./pkgBuild/RPM/${CI_PROJECT_NAME}.spec
       --define "_topdir $(pwd)"
       --define "_sourcedir $(pwd)/../"

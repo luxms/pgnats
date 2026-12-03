@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## [Unreleased]
+
+### Security
+
+* Update `rustls-webpki`, `webpki-roots`, `url`, and Tokio to address certificate trust, URL stack exhaustion, and I/O safety advisories.
+* Force the serial `curve25519-dalek` backend on x86_64 to avoid RUSTSEC-2026-0620 while NATS authentication depends on the 4.x series. Version-only scanners still flag this dependency; builds must retain the Cargo configuration's backend flag.
+
+### Changed
+
+* Upgrade the Luxms pgrx fork and cargo-pgrx to 0.20.1, requiring Rust 1.99.1.
+* Require PostgreSQL 15 or newer, default to PostgreSQL 15, and remove PostgreSQL 14 compatibility paths. Supported build features cover PostgreSQL 15–18.
+* Build the CI cargo-pgrx tool from the same revision as the extension's lockfile.
+
 ## [1.1.1] - 2026-10-14
 
 ### Security
