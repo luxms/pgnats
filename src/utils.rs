@@ -5,31 +5,6 @@ use crate::bgw::pgrx_wrappers::dsm::DsmHandle;
 use anyhow::Ok;
 use pgrx::pg_sys as sys;
 
-struct SysHeapTuple {
-    inner: *mut sys::HeapTupleData,
-}
-
-impl SysHeapTuple {
-    pub fn from_raw(tuple: *mut sys::HeapTupleData) -> Option<Self> {
-        if tuple.is_null() {
-            None
-        } else {
-            Some(Self { inner: tuple })
-        }
-    }
-}
-
-impl Drop for SysHeapTuple {
-    fn drop(&mut self) {
-        // SAFETY:
-        // `self.inner` was obtained from `SearchSysCache` and must be released
-        // exactly once via `ReleaseSysCache`
-        unsafe {
-            sys::ReleaseSysCache(self.inner);
-        }
-    }
-}
-
 pub trait FromBytes: Sized {
     fn from_bytes(bytes: Vec<u8>) -> anyhow::Result<Self>;
 }
@@ -158,62 +133,28 @@ pub fn is_extension_installed(name: &str) -> bool {
     })
 }
 
-#[allow(trivial_numeric_casts)]
+/// Resolve precisely one bytea input, preserving SQL identifier boundaries.
+/// Both the function and its namespace must be controlled by superusers because
+/// the subscriber executes it with its own privileged identity.
 pub fn resolve_bytea_name(func_oid: sys::Oid) -> anyhow::Result<Option<String>> {
-    // SAFETY:
-    // 1. All Postgres FFI calls follow documented lifetimes.
-    // 2. `SearchSysCache` result is wrapped in `SysHeapTuple` to ensure proper release.
-    // 3. Returned C strings are checked for null before dereferencing.
-    // 4. Argument metadata pointers returned by Postgres remain valid for the
-    //    lifetime of the syscache tuple.
-    unsafe {
-        let schema_oid = sys::get_func_namespace(func_oid);
-        let schema_name = sys::get_namespace_name(schema_oid);
-        let fn_name = sys::get_func_name(func_oid);
-
-        if fn_name.is_null() {
-            return Ok(None);
-        }
-
-        let tuple = sys::SearchSysCache(
-            sys::SysCacheIdentifier::PROCOID as i32,
-            func_oid.into(),
-            0.into(),
-            0.into(),
-            0.into(),
-        );
-
-        let Some(tuple) = SysHeapTuple::from_raw(tuple) else {
-            return Ok(None);
-        };
-
-        let mut p_argtypes: *mut sys::Oid = std::ptr::null_mut();
-        let mut p_argnames: *mut *mut std::os::raw::c_char = std::ptr::null_mut();
-        let mut p_argmodes: *mut std::os::raw::c_char = std::ptr::null_mut();
-
-        let num_args = sys::get_func_arg_info(
-            tuple.inner,
-            &mut p_argtypes,
-            &mut p_argnames,
-            &mut p_argmodes,
-        );
-
-        anyhow::ensure!(num_args == 1, "Argument count must be 1");
-        anyhow::ensure!(!p_argtypes.is_null(), "Postgres internal error");
-        anyhow::ensure!(*p_argtypes == sys::BYTEAOID, "Argument type must be bytea");
-
-        let fn_name = CStr::from_ptr(fn_name).to_string_lossy().to_string();
-
-        let schema_name = if !schema_name.is_null() {
-            Some(CStr::from_ptr(schema_name).to_string_lossy().to_string())
-        } else {
-            None
-        };
-
-        if let Some(schema_name) = schema_name {
-            Ok(Some(format!("{schema_name}.{fn_name}")))
-        } else {
-            Ok(Some(fn_name))
-        }
-    }
+    let name = pgrx::Spi::get_one_with_args::<String>(
+        r#"SELECT CASE WHEN p.pronargs = 1 AND p.proargtypes[0] = 'pg_catalog.bytea'::pg_catalog.regtype
+                     AND p.prokind = 'f' AND owner.rolsuper
+                     AND (ns_owner.rolsuper OR
+                         (ns_owner.rolname = 'pg_database_owner' AND db_owner.rolsuper))
+                THEN pg_catalog.format('%I.%I', n.nspname, p.proname) END
+           FROM pg_catalog.pg_proc p
+           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+           JOIN pg_catalog.pg_roles owner ON owner.oid = p.proowner
+           JOIN pg_catalog.pg_roles ns_owner ON ns_owner.oid = n.nspowner
+           JOIN pg_catalog.pg_database db ON db.datname = pg_catalog.current_database()
+           JOIN pg_catalog.pg_roles db_owner ON db_owner.oid = db.datdba
+          WHERE p.oid = $1"#,
+        &[func_oid.into()],
+    )?;
+    anyhow::ensure!(
+        name.is_some(),
+        "Callback must have one bytea input and a superuser-owned function and schema"
+    );
+    Ok(name)
 }

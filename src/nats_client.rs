@@ -123,6 +123,7 @@ impl NatsClient {
 
         {
             self.cached_buckets.clear();
+            self.cached_object_stores.clear();
             let _ = self.jetstream.take();
             let _ = self.current_config.take();
         }
@@ -200,7 +201,9 @@ impl NatsClient {
         let store = self.get_or_create_object_store(store).await?;
         let mut file = store.get(name).await?;
 
-        let mut content = Vec::with_capacity(file.info().size);
+        // Object metadata is supplied by the broker. Do not allocate based on
+        // its claimed size before any object bytes have arrived.
+        let mut content = Vec::new();
         let _ = file.read_to_end(&mut content).await?;
 
         Ok(content)

@@ -1,0 +1,91 @@
+{
+  "target": "luxms/pgnats",
+  "baseline_commit": "eb2a09b61f0749267b85243de2eff6f03d1365af",
+  "scanned_at": "2026-12-03",
+  "focus_areas": [
+    "SQL authorization and callbacks",
+    "NATS data and lifecycle",
+    "Shared-memory IPC"
+  ],
+  "findings": [
+    {
+      "id": "F-001",
+      "file": "src/api/nats.rs",
+      "line": 566,
+      "category": "auth-bypass",
+      "severity": "MEDIUM",
+      "confidence": 0.98,
+      "title": "Callback management and execution identity",
+      "recommendation": "Require administrative authorization and validate the function and namespace at execution."
+    },
+    {
+      "id": "F-002",
+      "file": "src/bgw/fdw.rs",
+      "line": 51,
+      "category": "auth-bypass",
+      "severity": "MEDIUM",
+      "confidence": 0.98,
+      "title": "FDW validator authorization",
+      "recommendation": "Authorize configuration changes before emitting worker messages."
+    },
+    {
+      "id": "F-003",
+      "file": "src/api/macros.rs",
+      "line": 8,
+      "category": "auth-bypass",
+      "severity": "MEDIUM",
+      "confidence": 0.95,
+      "title": "Foreign-server access on cached operations",
+      "recommendation": "Check current-role USAGE against the actual server before every data operation."
+    },
+    {
+      "id": "F-004",
+      "file": "src/bgw/ring_queue.rs",
+      "line": 120,
+      "category": "panic-dos",
+      "severity": "MEDIUM",
+      "confidence": 0.95,
+      "title": "Full record at a wrapped queue offset",
+      "recommendation": "Use wrapped reads for full rings and validate minimum capacity."
+    },
+    {
+      "id": "F-005",
+      "file": "src/nats_client.rs",
+      "line": 203,
+      "category": "allocation-amplification",
+      "severity": "MEDIUM",
+      "confidence": 0.8,
+      "title": "Object metadata controls eager allocation",
+      "recommendation": "Avoid reserving memory from remote size hints before receiving bytes."
+    },
+    {
+      "id": "F-006",
+      "file": "src/nats_client.rs",
+      "line": 121,
+      "category": "cache-lifecycle",
+      "severity": "LOW",
+      "confidence": 0.9,
+      "title": "Object-store handles survive connection invalidation",
+      "recommendation": "Invalidate object handles together with the remaining client state."
+    },
+    {
+      "id": "F-007",
+      "file": "src/utils.rs",
+      "line": 214,
+      "category": "identity-confusion",
+      "severity": "MEDIUM",
+      "confidence": 0.95,
+      "title": "Callback identifier identity",
+      "recommendation": "Preserve identifier boundaries and validate the exact invoked signature; merged into F-001."
+    }
+  ],
+  "summary": {
+    "total": 7,
+    "high": 0,
+    "medium": 6,
+    "low": 1,
+    "low_confidence": 0
+  },
+  "evidence_kind": "static review; later regression checks documented separately",
+  "report": "rust-in-peace-review.md"
+}

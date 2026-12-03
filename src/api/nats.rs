@@ -3,7 +3,7 @@ use pgrx::pg_sys;
 use pgrx::{name, pg_extern};
 
 use super::conv::map_server_info;
-use crate::{ctx::CTX, impl_nats_publish, impl_nats_request, utils::resolve_bytea_name};
+use crate::{impl_nats_publish, impl_nats_request, utils::resolve_bytea_name};
 
 #[cfg(feature = "kv")]
 use crate::{impl_nats_get, impl_nats_put};
@@ -344,7 +344,7 @@ impl_nats_get! {
 #[cfg(feature = "kv")]
 #[pg_extern]
 pub fn nats_delete_value(bucket: String, key: &str) -> anyhow::Result<()> {
-    CTX.with_borrow_mut(|ctx| {
+    crate::ctx::with_authorized_context(|ctx| {
         ctx.rt
             .block_on(ctx.nats_connection.delete_value(bucket, key))
     })
@@ -384,7 +384,7 @@ pub fn nats_get_server_info() -> anyhow::Result<
         ),
     >,
 > {
-    CTX.with_borrow_mut(|ctx| {
+    crate::ctx::with_authorized_context(|ctx| {
         ctx.rt
             .block_on(ctx.nats_connection.get_server_info())
             .map(|v| map_server_info(std::iter::once(v)))
@@ -407,7 +407,9 @@ pub fn nats_get_server_info() -> anyhow::Result<
 #[pg_extern]
 #[cfg(feature = "object_store")]
 pub fn nats_get_file(store: String, name: &str) -> anyhow::Result<Vec<u8>> {
-    CTX.with_borrow_mut(|ctx| ctx.rt.block_on(ctx.nats_connection.get_file(store, name)))
+    crate::ctx::with_authorized_context(|ctx| {
+        ctx.rt.block_on(ctx.nats_connection.get_file(store, name))
+    })
 }
 
 /// Uploads a file to the NATS object store.
@@ -427,7 +429,7 @@ pub fn nats_get_file(store: String, name: &str) -> anyhow::Result<Vec<u8>> {
 #[pg_extern]
 #[cfg(feature = "object_store")]
 pub fn nats_put_file(store: String, name: &str, content: Vec<u8>) -> anyhow::Result<()> {
-    CTX.with_borrow_mut(|ctx| {
+    crate::ctx::with_authorized_context(|ctx| {
         ctx.rt
             .block_on(ctx.nats_connection.put_file(store, name, content))
     })
@@ -449,7 +451,7 @@ pub fn nats_put_file(store: String, name: &str, content: Vec<u8>) -> anyhow::Res
 #[pg_extern]
 #[cfg(feature = "object_store")]
 pub fn nats_delete_file(store: String, name: &str) -> anyhow::Result<()> {
-    CTX.with_borrow_mut(|ctx| {
+    crate::ctx::with_authorized_context(|ctx| {
         ctx.rt
             .block_on(ctx.nats_connection.delete_file(store, name))
     })
@@ -493,7 +495,7 @@ pub fn nats_get_file_info(
         ),
     >,
 > {
-    CTX.with_borrow_mut(|ctx| {
+    crate::ctx::with_authorized_context(|ctx| {
         ctx.rt
             .block_on(ctx.nats_connection.get_file_info(store, name))
             .map(|v| super::conv::map_object_info(std::iter::once(v)))
@@ -535,7 +537,7 @@ pub fn nats_get_file_list(
         ),
     >,
 > {
-    CTX.with_borrow_mut(|ctx| {
+    crate::ctx::with_authorized_context(|ctx| {
         ctx.rt
             .block_on(ctx.nats_connection.get_file_list(store))
             .map(|v| super::conv::map_object_info(v))
@@ -566,6 +568,7 @@ pub fn nats_get_file_list(
 #[pg_extern]
 #[cfg(feature = "sub")]
 pub fn nats_subscribe(subject: String, fn_oid: pg_sys::Oid) -> anyhow::Result<()> {
+    crate::security::require_superuser();
     // SAFETY: Calling Postgres backend function which takes no arguments,
     // has no side effects, and does not rely on any Rust-managed memory.
     // Safe as long as we are running inside a valid Postgres backend process.
@@ -610,6 +613,7 @@ pub fn nats_subscribe(subject: String, fn_oid: pg_sys::Oid) -> anyhow::Result<()
 #[pg_extern]
 #[cfg(feature = "sub")]
 pub fn nats_unsubscribe(subject: String, fn_oid: pg_sys::Oid) -> anyhow::Result<()> {
+    crate::security::require_superuser();
     // SAFETY: Calling Postgres backend function which takes no arguments,
     // has no side effects, and does not rely on any Rust-managed memory.
     // Safe as long as we are running inside a valid Postgres backend process.

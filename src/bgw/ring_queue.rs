@@ -42,7 +42,7 @@ impl<const CAPACITY: usize> RingQueue<CAPACITY> {
         }
 
         let msg_len = msg.len();
-        if msg_len > (CAPACITY - HEADER_SIZE) {
+        if CAPACITY < HEADER_SIZE || msg_len > (CAPACITY - HEADER_SIZE) {
             return Err(());
         }
 
@@ -117,7 +117,7 @@ impl<const CAPACITY: usize> RingQueue<CAPACITY> {
             return None;
         }
 
-        if write >= read {
+        if write > read {
             let mut len_bytes = [0u8; HEADER_SIZE];
             len_bytes.copy_from_slice(&self.buffer[read..header]);
             let msg_len = usize::from_le_bytes(len_bytes);
@@ -131,7 +131,7 @@ impl<const CAPACITY: usize> RingQueue<CAPACITY> {
             let mut msg = vec![0u8; msg_len];
             msg.copy_from_slice(&self.buffer[header..header + msg_len]);
 
-            self.read = header + msg_len;
+            self.read = (header + msg_len) % CAPACITY;
             self.is_full = false;
 
             Some(msg)
@@ -184,6 +184,37 @@ mod tests {
     use super::*;
 
     const TEST_CAPACITY: usize = 64;
+
+    #[test]
+    fn test_full_record_at_every_ring_offset() {
+        for offset in 0..TEST_CAPACITY {
+            let mut queue = RingQueue::<TEST_CAPACITY>::default();
+            // Advancing by HEADER_SIZE + 1 visits every offset of this ring.
+            for _ in 0..offset {
+                queue.try_send(&[1]).unwrap();
+                assert_eq!(queue.try_recv(), Some(vec![1]));
+            }
+            let payload = vec![42; TEST_CAPACITY - HEADER_SIZE];
+            queue.try_send(&payload).unwrap();
+            assert!(queue.try_send(&[]).is_err());
+            assert_eq!(queue.try_recv(), Some(payload));
+            assert_eq!(queue.try_recv(), None);
+            queue.try_send(&[7]).unwrap();
+            assert_eq!(queue.try_recv(), Some(vec![7]));
+        }
+    }
+
+    #[test]
+    fn test_small_capacities_reject_without_panicking() {
+        assert!(RingQueue::<0>::default().try_send(&[]).is_err());
+        assert!(RingQueue::<{ HEADER_SIZE - 1 }>::default()
+            .try_send(&[])
+            .is_err());
+        let mut queue = RingQueue::<HEADER_SIZE>::default();
+        queue.try_send(&[]).unwrap();
+        assert_eq!(queue.try_recv(), Some(vec![]));
+        assert_eq!(queue.try_recv(), None);
+    }
 
     #[test]
     fn test_send_and_recv_single_message() {

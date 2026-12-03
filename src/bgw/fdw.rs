@@ -58,6 +58,7 @@ pub fn fdw_validator<const N: usize>(
     options: Vec<String>,
     oid: sys::Oid,
 ) {
+    crate::security::require_superuser();
     if oid == sys::ForeignServerRelationId {
         let options = options
             .iter()

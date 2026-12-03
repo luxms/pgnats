@@ -1,0 +1,120 @@
+{
+  "triage_completed": true,
+  "triage_context": {
+    "mode": "auto",
+    "environment": "PostgreSQL extension with SQL roles and shared NATS identity",
+    "scoring": "precondition-derived HIGH/MEDIUM/LOW",
+    "method": "adapted static review; independent authorization and patch reviews; no fixed-N vote claim"
+  },
+  "summary": {
+    "input_count": 7,
+    "duplicates": 1,
+    "false_positives": 0,
+    "true_positives": 6,
+    "by_severity": {
+      "HIGH": 0,
+      "MEDIUM": 5,
+      "LOW": 1
+    }
+  },
+  "findings": [
+    {
+      "id": "F-001",
+      "file": "src/api/nats.rs",
+      "line": 566,
+      "category": "auth-bypass",
+      "severity": "MEDIUM",
+      "confidence": 0.98,
+      "title": "Callback management and execution identity",
+      "recommendation": "Require administrative authorization and validate the function and namespace at execution.",
+      "verdict": "true_positive",
+      "duplicate_of": null,
+      "verification_limit": "Source review and focused regression checks; no autonomous pipeline.",
+      "owner_hint": "component: src/api"
+    },
+    {
+      "id": "F-002",
+      "file": "src/bgw/fdw.rs",
+      "line": 51,
+      "category": "auth-bypass",
+      "severity": "MEDIUM",
+      "confidence": 0.98,
+      "title": "FDW validator authorization",
+      "recommendation": "Authorize configuration changes before emitting worker messages.",
+      "verdict": "true_positive",
+      "duplicate_of": null,
+      "verification_limit": "Source review and focused regression checks; no autonomous pipeline.",
+      "owner_hint": "component: src/bgw"
+    },
+    {
+      "id": "F-003",
+      "file": "src/api/macros.rs",
+      "line": 8,
+      "category": "auth-bypass",
+      "severity": "MEDIUM",
+      "confidence": 0.95,
+      "title": "Foreign-server access on cached operations",
+      "recommendation": "Check current-role USAGE against the actual server before every data operation.",
+      "verdict": "true_positive",
+      "duplicate_of": null,
+      "verification_limit": "Source review and focused regression checks; no autonomous pipeline.",
+      "owner_hint": "component: src/api"
+    },
+    {
+      "id": "F-004",
+      "file": "src/bgw/ring_queue.rs",
+      "line": 120,
+      "category": "panic-dos",
+      "severity": "MEDIUM",
+      "confidence": 0.95,
+      "title": "Full record at a wrapped queue offset",
+      "recommendation": "Use wrapped reads for full rings and validate minimum capacity.",
+      "verdict": "true_positive",
+      "duplicate_of": null,
+      "verification_limit": "Source review and focused regression checks; no autonomous pipeline.",
+      "owner_hint": "component: src/bgw"
+    },
+    {
+      "id": "F-005",
+      "file": "src/nats_client.rs",
+      "line": 203,
+      "category": "allocation-amplification",
+      "severity": "MEDIUM",
+      "confidence": 0.8,
+      "title": "Object metadata controls eager allocation",
+      "recommendation": "Avoid reserving memory from remote size hints before receiving bytes.",
+      "verdict": "true_positive",
+      "duplicate_of": null,
+      "verification_limit": "Eager allocation confirmed by source; adversarial broker behavior not dynamically verified.",
+      "owner_hint": "component: src"
+    },
+    {
+      "id": "F-006",
+      "file": "src/nats_client.rs",
+      "line": 121,
+      "category": "cache-lifecycle",
+      "severity": "LOW",
+      "confidence": 0.9,
+      "title": "Object-store handles survive connection invalidation",
+      "recommendation": "Invalidate object handles together with the remaining client state.",
+      "verdict": "true_positive",
+      "duplicate_of": null,
+      "verification_limit": "Reload contract defect; cross-broker data disclosure not established.",
+      "owner_hint": "component: src"
+    },
+    {
+      "id": "F-007",
+      "file": "src/utils.rs",
+      "line": 214,
+      "category": "identity-confusion",
+      "severity": "MEDIUM",
+      "confidence": 0.95,
+      "title": "Callback identifier identity",
+      "recommendation": "Preserve identifier boundaries and validate the exact invoked signature; merged into F-001.",
+      "verdict": "duplicate",
+      "duplicate_of": "F-001",
+      "verification_limit": "Source review and focused regression checks; no autonomous pipeline.",
+      "owner_hint": "component: src"
+    }
+  ]
+}

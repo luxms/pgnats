@@ -108,18 +108,21 @@ pub fn delete_subject_callback(
 }
 
 pub fn call_function(callback: &str, data: &[u8]) -> Result<(), CallError> {
-    if !callback
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-    {
-        return Err(CallError::Other(anyhow::anyhow!(
-            "Invalid callback function name"
-        )));
-    }
-
     PgTryBuilder::new(|| {
         Spi::connect_mut(|client| {
-            let sql = format!("SELECT {callback}($1)");
+            // Resolve text as a PostgreSQL function signature, never as SQL.
+            // Recheck ownership for persisted subscriptions and owner changes.
+            let signature = format!("{callback}(pg_catalog.bytea)");
+            let oid = Spi::get_one_with_args::<pgrx::pg_sys::Oid>(
+                "SELECT pg_catalog.to_regprocedure($1)::pg_catalog.oid",
+                &[signature.into()],
+            )
+            .map_err(|err| CallError::Other(err.into()))?
+            .ok_or(CallError::NotFound)?;
+            let name = crate::utils::resolve_bytea_name(oid)
+                .map_err(CallError::Other)?
+                .ok_or(CallError::NotFound)?;
+            let sql = format!("SELECT {name}($1)");
             let _ = client
                 .update(&sql, None, &[data.into()])
                 .map_err(|err| CallError::Other(err.into()))?;
