@@ -1,3 +1,8 @@
+[target.'cfg(target_arch="x86_64")']
+# RUSTSEC-2026-0620: NATS authentication still uses curve25519-dalek 4.x.
+# Avoid its affected AVX-512 backend, including when building with nightly.
+rustflags = ["--cfg", 'curve25519_dalek_backend="serial"']
+
 [target.'cfg(target_os="macos")']
 # Postgres symbols won't be available until runtime
 rustflags = ["-Clink-arg=-Wl,-undefined,dynamic_lookup"]

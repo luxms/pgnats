@@ -2,10 +2,9 @@
 #[pgrx::prelude::pg_schema]
 mod tests {
     use pgrx::{
-        IntoDatum,
         bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags},
         datum::FromDatum,
-        pg_test,
+        pg_test, IntoDatum,
     };
 
     use crate::bgw::pgrx_wrappers::{

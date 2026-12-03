@@ -4,11 +4,13 @@ macro_rules! generate_test_background_worker {
         ::pastey::paste! {
             #[allow(non_upper_case_globals)]
             pub(super) static [<LAUNCHER_MESSAGE_BUS $n>]: pgrx::PgLwLock<$crate::bgw::ring_queue::RingQueue<1024>> =
-                pgrx::PgLwLock::new($launcher_name);
+                // SAFETY: each test supplies a unique, pgnats-prefixed lock name.
+                unsafe { pgrx::PgLwLock::new($launcher_name) };
 
             #[allow(non_upper_case_globals)]
             pub(super) static [<TEST_RESULT $n>]: pgrx::PgLwLock<u64> =
-                pgrx::PgLwLock::new($result_name);
+                // SAFETY: each result lock has its own pgnats-prefixed name.
+                unsafe { pgrx::PgLwLock::new($result_name) };
 
             #[pgrx::pg_guard]
             #[unsafe(no_mangle)]

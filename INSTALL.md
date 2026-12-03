@@ -6,9 +6,12 @@
 > shared_preload_libraries = 'pgnats.so'
 > ```
 
+Requires PostgreSQL 15–18 and the Luxms fork of pgrx 0.20.1. Use a matching
+`cargo-pgrx` version when building. PostgreSQL 14 and older are not supported.
+
 ## Prerequisite
 
-1. Install [rust](https://www.rust-lang.org/tools/install) >= 1.82.0
+1. Install [rust](https://www.rust-lang.org/tools/install) >= 1.99.1
 2. Install prerequisites for [pgrx](https://github.com/pgcentralfoundation/pgrx?tab=readme-ov-file#system-requirements)
 
 ## Linux
@@ -17,7 +20,7 @@
 
 ```sh
 # 1. Install cargo-pgrx
-cargo install cargo-pgrx --git https://github.com/luxms/pgrx --locked
+cargo install cargo-pgrx --git https://github.com/luxms/pgrx --rev 1ca798b43804189911fb2ac9b2d7a00151451a84 --version 0.20.1 --locked
 
 # 2. Initialize pgrx
 cargo pgrx init
@@ -28,7 +31,7 @@ cargo pgrx init
 > [!WARNING]
 > If you want to specify the path to the installed `pg_config`, use the following command:
 >
-> `cargo pgrx init -pg<POSTGRES_VERSION> <path to pg_config> --skip-version-check`
+> `cargo pgrx init --pg<POSTGRES_VERSION> <path to pg_config> --skip-version-check`
 
 
 ### Other Linux
@@ -37,7 +40,7 @@ cargo pgrx init
 
 ```sh
 # 1. Install cargo-pgrx
-cargo install cargo-pgrx --git https://github.com/luxms/pgrx --locked
+cargo install cargo-pgrx --git https://github.com/luxms/pgrx --rev 1ca798b43804189911fb2ac9b2d7a00151451a84 --version 0.20.1 --locked
 
 # 2. Initialize pgrx
 cargo pgrx init [-pg<POSTGRES_VERSION> <path to pg_config>]
@@ -50,14 +53,14 @@ cargo pgrx init [-pg<POSTGRES_VERSION> <path to pg_config>]
 > [!WARNING]
 > You need to use feature `xid8` to build the extension:
 >
-> `cargo pgrx package -pg_config<path to pg_config> --features xid8`
+> `cargo pgrx package --pg-config <path to pg_config> --features xid8`
 
 ```sh
 # 1. Install cargo-pgrx
-cargo install cargo-pgrx --git https://github.com/luxms/pgrx --locked
+cargo install cargo-pgrx --git https://github.com/luxms/pgrx --rev 1ca798b43804189911fb2ac9b2d7a00151451a84 --version 0.20.1 --locked
 
 # 2. Initialize pgrx
-cargo pgrx init -pg<POSTGRES_VERSION> <path to pg_config>
+cargo pgrx init --pg<POSTGRES_VERSION> <path to pg_config>
 
 # 3. Clone this repo
 ```
@@ -66,7 +69,7 @@ cargo pgrx init -pg<POSTGRES_VERSION> <path to pg_config>
 
 ```sh
 # 1. Install cargo-pgrx
-cargo install cargo-pgrx --git https://github.com/luxms/pgrx --locked
+cargo install cargo-pgrx --git https://github.com/luxms/pgrx --rev 1ca798b43804189911fb2ac9b2d7a00151451a84 --version 0.20.1 --locked
 
 # 2. Initialize pgrx
 cargo pgrx init [-pg<POSTGRES_VERSION> <path to pg_config>]

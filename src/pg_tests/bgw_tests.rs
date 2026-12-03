@@ -1,6 +1,6 @@
 #[cfg(any(test, feature = "pg_test"))]
 pub fn init_test_shared_memory() {
-    use pgrx::{pg_guard, pg_shmem_init, pg_sys, PgSharedMemoryInitialization};
+    use pgrx::pg_shmem_init;
 
     use crate::pg_tests::bgw_tests::tests_items::*;
 
@@ -29,8 +29,8 @@ mod tests_items {
 
     generate_test_background_worker!(
         1,                   // test number
-        c"l1",               // launcher message bus shared memory name
-        c"r1",               // result shared memory name
+        c"pgnats_test_l1",   // launcher message bus shared memory name
+        c"pgnats_test_r1",   // result shared memory name
         "create_test_fdw_1", // name of extension_sql
         r#"
         CREATE TABLE test_subscription_table_1 (
@@ -45,8 +45,8 @@ mod tests_items {
 
     generate_test_background_worker!(
         2,
-        c"l2",
-        c"r2",
+        c"pgnats_test_l2",
+        c"pgnats_test_r2",
         "create_test_fdw_2",
         r#"
         CREATE TABLE test_subscription_table_2 (
@@ -66,8 +66,8 @@ mod tests_items {
 
     generate_test_background_worker!(
         3,
-        c"l3",
-        c"r3",
+        c"pgnats_test_l3",
+        c"pgnats_test_r3",
         "create_test_fdw_3",
         r#"
         CREATE TABLE test_subscription_table_3 (
@@ -83,8 +83,8 @@ mod tests_items {
 
     generate_test_background_worker!(
         4,
-        c"l4",
-        c"r4",
+        c"pgnats_test_l4",
+        c"pgnats_test_r4",
         "create_test_fdw_4",
         r#"
         CREATE TABLE test_subscription_table_4 (
@@ -100,8 +100,8 @@ mod tests_items {
 
     generate_test_background_worker!(
         5,
-        c"l5",
-        c"r5",
+        c"pgnats_test_l5",
+        c"pgnats_test_r5",
         "create_test_fdw_5",
         r#"
         CREATE TABLE test_subscription_table_5 (
@@ -117,8 +117,8 @@ mod tests_items {
 
     generate_test_background_worker!(
         6,
-        c"l6",
-        c"r6",
+        c"pgnats_test_l6",
+        c"pgnats_test_r6",
         "create_test_fdw_6",
         r#"
         CREATE TABLE test_subscription_table_6 (
@@ -358,16 +358,11 @@ pub(super) mod tests {
             assert!(!message.listen_addresses.is_empty());
             assert_eq!(message.listen_addresses[0], "localhost");
 
-            #[cfg(feature = "pg14")]
-            assert_eq!(message.port, 32214);
-            #[cfg(feature = "pg15")]
-            assert_eq!(message.port, 32215);
-            #[cfg(feature = "pg16")]
-            assert_eq!(message.port, 32216);
-            #[cfg(feature = "pg17")]
-            assert_eq!(message.port, 32217);
-            #[cfg(feature = "pg18")]
-            assert_eq!(message.port, 32218);
+            // pgrx 0.20 reserves a free port for each test server.
+            let port = Spi::get_one::<i32>("SELECT current_setting('port')::integer")
+                .unwrap()
+                .unwrap();
+            assert_eq!(i32::from(message.port), port);
 
             assert_eq!(message.name.unwrap().as_str(), table_name);
         }

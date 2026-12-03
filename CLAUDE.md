@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ### Initialize PGRX (first time)
 
 ```sh
-cargo pgrx init --pg14 download
+cargo pgrx init --pg15 download
 ```
 
 ### Build
@@ -67,7 +67,7 @@ cargo pgrx test -- <test_name>
 | `sub` | Subscriptions + background workers + Patroni/HTTP integration |
 | `object_store` | Binary object storage SQL functions |
 
-PostgreSQL version flags: `pg14`, `pg15`, `pg16`, `pg17`, `pg18`.
+PostgreSQL version flags: `pg15`, `pg16`, `pg17`, `pg18`.
 
 ### Configuration Pattern
 
