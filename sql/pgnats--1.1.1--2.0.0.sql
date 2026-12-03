@@ -1,0 +1,2 @@
+-- Upgrade to Luxms pgrx 0.20.1 and PostgreSQL 15+; no SQL schema changes.
+-- Install the rebuilt library and restart PostgreSQL before updating the extension.

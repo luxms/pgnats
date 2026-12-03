@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## [Unreleased]
+## [2.0.0] - 2026-12-03
 
 ### Security
 
@@ -12,6 +12,7 @@
 * Upgrade the Luxms pgrx fork and cargo-pgrx to 0.20.1, requiring Rust 1.99.1.
 * Require PostgreSQL 15 or newer, default to PostgreSQL 15, and remove PostgreSQL 14 compatibility paths. Supported build features cover PostgreSQL 15–18.
 * Build the CI cargo-pgrx tool from the same revision as the extension's lockfile.
+* Add the extension upgrade path from 1.1.1 to 2.0.0; the SQL API and schema are unchanged.
 
 ## [1.1.1] - 2026-10-14
 
