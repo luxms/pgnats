@@ -41,19 +41,15 @@ fi
 %install
 cd %{_builddir}/%{name}-%{version}
 
-cargo pgrx init --pg15 /opt/pgpro/std-15/bin/pg_config --skip-version-check
-cargo pgrx package --pg-config /opt/pgpro/std-15/bin/pg_config
+bash pkgBuild/package.sh pgpro-std 15 /opt/pgpro/std-15/bin/pg_config target/packages/pgpro-std-pg15
 %{__mkdir_p} %{buildroot}/opt/pgpro/std-15/lib %{buildroot}/opt/pgpro/std-15/share/extension
-%{__mv} target/release/pgnats-pg15/opt/pgpro/std-15/lib/* %{buildroot}/opt/pgpro/std-15/lib/
-%{__mv} target/release/pgnats-pg15/opt/pgpro/std-15/share/extension/* %{buildroot}/opt/pgpro/std-15/share/extension/
-rm -rf target
+%{__mv} target/packages/pgpro-std-pg15/opt/pgpro/std-15/lib/* %{buildroot}/opt/pgpro/std-15/lib/
+%{__mv} target/packages/pgpro-std-pg15/opt/pgpro/std-15/share/extension/* %{buildroot}/opt/pgpro/std-15/share/extension/
 
-cargo pgrx init --pg17 /opt/pgpro/std-17/bin/pg_config --skip-version-check
-cargo pgrx package --pg-config /opt/pgpro/std-17/bin/pg_config
+bash pkgBuild/package.sh pgpro-std 17 /opt/pgpro/std-17/bin/pg_config target/packages/pgpro-std-pg17
 %{__mkdir_p} %{buildroot}/opt/pgpro/std-17/lib %{buildroot}/opt/pgpro/std-17/share/extension
-%{__mv} target/release/pgnats-pg17/opt/pgpro/std-17/lib/* %{buildroot}/opt/pgpro/std-17/lib/
-%{__mv} target/release/pgnats-pg17/opt/pgpro/std-17/share/extension/* %{buildroot}/opt/pgpro/std-17/share/extension/
-rm -rf target
+%{__mv} target/packages/pgpro-std-pg17/opt/pgpro/std-17/lib/* %{buildroot}/opt/pgpro/std-17/lib/
+%{__mv} target/packages/pgpro-std-pg17/opt/pgpro/std-17/share/extension/* %{buildroot}/opt/pgpro/std-17/share/extension/
 
 %files
 /opt/pgpro/std-15/lib/

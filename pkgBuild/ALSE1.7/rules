@@ -33,9 +33,7 @@ override_dh_strip:
 
 override_dh_auto_install:
 	$(foreach pkg,$(PKG_LIST), \
-		cargo pgrx init --pg$(PGVER_$(pkg)) $(PGCONFIG_$(pkg)) \
-		&& cargo pgrx package --features xid8 --pg-config $(PGCONFIG_$(pkg)) \
-		&& mv target/release/pgnats-pg$(PGVER_$(pkg)) debian/$(pkg) \
+		bash pkgBuild/package.sh $(pkg) $(PGVER_$(pkg)) $(PGCONFIG_$(pkg)) debian/$(pkg) \
 		${\n} \
 	)
 
