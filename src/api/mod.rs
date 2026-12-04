@@ -7,8 +7,6 @@ mod macros;
 pub use nats::*;
 use pgrx::{name, pg_extern};
 
-use crate::{config::fetch_config, constants::FDW_EXTENSION_NAME, ctx::CTX};
-
 shadow_rs::shadow!(build);
 
 /// Reloads NATS connection if configuration has changed
@@ -24,17 +22,8 @@ shadow_rs::shadow!(build);
 /// ```
 #[pg_extern]
 pub fn pgnats_reload_conf() {
-    let config = fetch_config(FDW_EXTENSION_NAME);
-    CTX.with_borrow_mut(|ctx| {
-        ctx.rt.block_on(async {
-            let res = ctx
-                .nats_connection
-                .check_and_invalidate_connection(config)
-                .await;
-            tokio::task::yield_now().await;
-            res
-        })
-    })
+    // Authorization and refresh happen together before handing out the context.
+    crate::ctx::with_authorized_context(|_| ())
 }
 
 /// Forces immediate NATS connection reinitialization
@@ -46,7 +35,7 @@ pub fn pgnats_reload_conf() {
 /// ```
 #[pg_extern]
 pub fn pgnats_reload_conf_force() {
-    CTX.with_borrow_mut(|ctx| {
+    crate::ctx::with_authorized_context(|ctx| {
         ctx.rt.block_on(async {
             let res = ctx.nats_connection.invalidate_connection().await;
             tokio::task::yield_now().await;

@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## [Unreleased]
+
+### Security
+
+* Apply the separate rust-in-peace source review: enforce administrative and foreign-server permissions, and validate callback identity and ownership.
+* Harden shared-memory queue boundaries, object buffering and cached connection reloads.
+* Add a threat model, deployment guidance and regression coverage; see `docs/security/rust-in-peace-review.md`.
+
 ## [2.0.0] - 2026-12-03
 
 ### Security

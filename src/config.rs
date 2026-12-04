@@ -37,14 +37,28 @@ pub struct Config {
 }
 
 pub fn fetch_config(fdw_extension_name: &str) -> Config {
+    fetch_config_impl(fdw_extension_name, false)
+}
+
+pub(crate) fn fetch_authorized_config(fdw_extension_name: &str) -> Config {
+    fetch_config_impl(fdw_extension_name, true)
+}
+
+fn fetch_config_impl(fdw_extension_name: &str, check_access: bool) -> Config {
     let mut options = HashMap::new();
 
     let Some(fdw_server_name) = fetch_fdw_server_name(fdw_extension_name) else {
+        if check_access {
+            crate::security::check_server_access(None);
+        }
         crate::warn!("Failed to get FDW server name for {fdw_extension_name}");
         return parse_config(&options);
     };
 
     let Ok(fdw_server_name) = std::ffi::CString::new(fdw_server_name) else {
+        if check_access {
+            crate::security::check_server_access(None);
+        }
         crate::warn!("Failed to parse FDW server name");
         return parse_config(&options);
     };
@@ -59,7 +73,15 @@ pub fn fetch_config(fdw_extension_name: &str) -> Config {
         let server = pgrx::pg_sys::GetForeignServerByName(fdw_server_name.as_ptr(), true);
 
         if server.is_null() {
+            if check_access {
+                crate::security::check_server_access(None);
+            }
             return parse_config(&options);
+        }
+
+        if check_access {
+            // Authorize exactly the server whose options are read below.
+            crate::security::check_server_access(Some((*server).serverid));
         }
 
         let options_list = (*server).options;
@@ -156,7 +178,7 @@ pub fn fetch_fdw_server_name(fdw_name: &str) -> Option<String> {
     PgTryBuilder::new(|| {
         Spi::connect(|conn| {
             let Ok(result) = conn.select(
-                "SELECT srv.srvname::text FROM pg_foreign_server srv JOIN pg_foreign_data_wrapper fdw ON srv.srvfdw = fdw.oid WHERE fdw.fdwname = $1;",
+                "SELECT srv.srvname::text FROM pg_catalog.pg_foreign_server srv JOIN pg_catalog.pg_foreign_data_wrapper fdw ON srv.srvfdw = fdw.oid WHERE fdw.fdwname = $1;",
                 None,
                 &[fdw_name.into()],
             ) else {

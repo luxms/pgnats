@@ -27,6 +27,7 @@ mod pg_tests;
 
 mod init;
 mod log;
+mod security;
 mod utils;
 
 pub mod api;

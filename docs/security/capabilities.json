@@ -1,0 +1,44 @@
+{
+  "capabilities": {
+    "inbound_c_abi": {
+      "present": "yes",
+      "evidence": "pgrx SQL wrappers and C-unwind worker entrypoints"
+    },
+    "outbound_ffi": {
+      "present": "yes",
+      "evidence": "PostgreSQL pg_sys calls and DSM/shm_mq"
+    },
+    "concurrency_async": {
+      "present": "yes",
+      "evidence": "Tokio, shared-memory locks, worker channels"
+    },
+    "untrusted_deserialization": {
+      "present": "yes",
+      "evidence": "JSON/NATS responses and postcard IPC"
+    },
+    "multi_tenant_authz": {
+      "present": "yes",
+      "evidence": "SQL roles share configured broker credentials"
+    },
+    "unsafe_simd": {
+      "present": "no",
+      "evidence": "no local SIMD implementation"
+    },
+    "network_protocol_parser": {
+      "present": "partial",
+      "evidence": "protocol handling delegated to async-nats/reqwest"
+    },
+    "subprocess_exec": {
+      "present": "no",
+      "evidence": "no runtime subprocess execution"
+    },
+    "crypto_secrets": {
+      "present": "yes",
+      "evidence": "configured TLS certificate/private-key paths"
+    }
+  },
+  "reachable_from_public_api": {
+    "present": "yes",
+    "evidence": "SQL pg_extern API and subscriber worker entrypoints"
+  }
+}

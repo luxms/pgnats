@@ -265,6 +265,9 @@ mod tests {
 
         let returned = get_res.unwrap();
         assert_eq!(content, returned);
+
+        api::pgnats_reload_conf_force();
+        assert_eq!(content, api::nats_get_file(bucket, key).unwrap());
     }
 
     #[cfg(feature = "object_store")]
