@@ -19,7 +19,10 @@ Vendor:         YASP Ltd, Luxms Group
 URL:            https://github.com/luxms/pgnats
 License:        CorpGPL
 SOURCE0:		pgsql-nats-v%{version}.tar.gz
-BuildRequires:  cargo-pgrx openssl clang
+BuildRequires:  cargo-pgrx openssl
+%if !0%{?is_opensuse}
+BuildRequires:  clang
+%endif
 
 %if 0%{?redos}
 Requires:       postgresql%{pg_ver}-server
