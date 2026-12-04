@@ -1097,7 +1097,7 @@ dependencies = [
 [[package]]
 name = "pgrx"
 version = "0.20.1"
-source = "git+https://github.com/luxms/pgrx#1ca798b43804189911fb2ac9b2d7a00151451a84"
+source = "git+https://github.com/luxms/pgrx?tag=v0.20.1.1#628682e3320d510f1d94cf65ca8915e2911eee8e"
 dependencies = [
  "bitflags",
  "libc",
@@ -1114,7 +1114,7 @@ dependencies = [
 [[package]]
 name = "pgrx-bindgen"
 version = "0.20.1"
-source = "git+https://github.com/luxms/pgrx#1ca798b43804189911fb2ac9b2d7a00151451a84"
+source = "git+https://github.com/luxms/pgrx?tag=v0.20.1.1#628682e3320d510f1d94cf65ca8915e2911eee8e"
 dependencies = [
  "bindgen",
  "eyre",
@@ -1134,7 +1134,7 @@ dependencies = [
 [[package]]
 name = "pgrx-c-macros"
 version = "0.20.1"
-source = "git+https://github.com/luxms/pgrx#1ca798b43804189911fb2ac9b2d7a00151451a84"
+source = "git+https://github.com/luxms/pgrx?tag=v0.20.1.1#628682e3320d510f1d94cf65ca8915e2911eee8e"
 dependencies = [
  "clang",
  "clang-sys",
@@ -1153,7 +1153,7 @@ dependencies = [
 [[package]]
 name = "pgrx-macros"
 version = "0.20.1"
-source = "git+https://github.com/luxms/pgrx#1ca798b43804189911fb2ac9b2d7a00151451a84"
+source = "git+https://github.com/luxms/pgrx?tag=v0.20.1.1#628682e3320d510f1d94cf65ca8915e2911eee8e"
 dependencies = [
  "pgrx-sql-entity-graph",
  "proc-macro2",
@@ -1164,7 +1164,7 @@ dependencies = [
 [[package]]
 name = "pgrx-pg-config"
 version = "0.20.1"
-source = "git+https://github.com/luxms/pgrx#1ca798b43804189911fb2ac9b2d7a00151451a84"
+source = "git+https://github.com/luxms/pgrx?tag=v0.20.1.1#628682e3320d510f1d94cf65ca8915e2911eee8e"
 dependencies = [
  "codepage",
  "encoding_rs",
@@ -1180,7 +1180,7 @@ dependencies = [
 [[package]]
 name = "pgrx-pg-sys"
 version = "0.20.1"
-source = "git+https://github.com/luxms/pgrx#1ca798b43804189911fb2ac9b2d7a00151451a84"
+source = "git+https://github.com/luxms/pgrx?tag=v0.20.1.1#628682e3320d510f1d94cf65ca8915e2911eee8e"
 dependencies = [
  "cee-scape",
  "libc",
@@ -1193,7 +1193,7 @@ dependencies = [
 [[package]]
 name = "pgrx-sql-entity-graph"
 version = "0.20.1"
-source = "git+https://github.com/luxms/pgrx#1ca798b43804189911fb2ac9b2d7a00151451a84"
+source = "git+https://github.com/luxms/pgrx?tag=v0.20.1.1#628682e3320d510f1d94cf65ca8915e2911eee8e"
 dependencies = [
  "eyre",
  "proc-macro2",
@@ -1205,7 +1205,7 @@ dependencies = [
 [[package]]
 name = "pgrx-tests"
 version = "0.20.1"
-source = "git+https://github.com/luxms/pgrx#1ca798b43804189911fb2ac9b2d7a00151451a84"
+source = "git+https://github.com/luxms/pgrx?tag=v0.20.1.1#628682e3320d510f1d94cf65ca8915e2911eee8e"
 dependencies = [
  "eyre",
  "libc",

@@ -6,8 +6,8 @@
 > shared_preload_libraries = 'pgnats.so'
 > ```
 
-Requires PostgreSQL 15–18 and the Luxms fork of pgrx 0.20.1. Use a matching
-`cargo-pgrx` version when building. PostgreSQL 14 and older are not supported.
+Requires PostgreSQL 15–18 and Luxms pgrx release `v0.20.1.1` (Cargo crates
+remain version `0.20.1`). Install `cargo-pgrx` from the same Git tag. PostgreSQL 14 and older are not supported.
 
 ## Prerequisite
 
@@ -20,7 +20,7 @@ Requires PostgreSQL 15–18 and the Luxms fork of pgrx 0.20.1. Use a matching
 
 ```sh
 # 1. Install cargo-pgrx
-cargo install cargo-pgrx --git https://github.com/luxms/pgrx --rev 1ca798b43804189911fb2ac9b2d7a00151451a84 --version 0.20.1 --locked
+cargo install cargo-pgrx --git https://github.com/luxms/pgrx --tag v0.20.1.1 --version 0.20.1 --locked
 
 # 2. Initialize pgrx
 cargo pgrx init
@@ -40,7 +40,7 @@ cargo pgrx init
 
 ```sh
 # 1. Install cargo-pgrx
-cargo install cargo-pgrx --git https://github.com/luxms/pgrx --rev 1ca798b43804189911fb2ac9b2d7a00151451a84 --version 0.20.1 --locked
+cargo install cargo-pgrx --git https://github.com/luxms/pgrx --tag v0.20.1.1 --version 0.20.1 --locked
 
 # 2. Initialize pgrx
 cargo pgrx init [-pg<POSTGRES_VERSION> <path to pg_config>]
@@ -69,7 +69,7 @@ packaging all use it, including for Jatoba and Tantor installations.
 
 ```sh
 # 1. Install cargo-pgrx
-cargo install cargo-pgrx --git https://github.com/luxms/pgrx --rev 1ca798b43804189911fb2ac9b2d7a00151451a84 --version 0.20.1 --locked
+cargo install cargo-pgrx --git https://github.com/luxms/pgrx --tag v0.20.1.1 --version 0.20.1 --locked
 
 # 2. Clone this repo, then use pkgBuild/package.sh as shown above.
 ```
@@ -78,7 +78,7 @@ cargo install cargo-pgrx --git https://github.com/luxms/pgrx --rev 1ca798b438041
 
 ```sh
 # 1. Install cargo-pgrx
-cargo install cargo-pgrx --git https://github.com/luxms/pgrx --rev 1ca798b43804189911fb2ac9b2d7a00151451a84 --version 0.20.1 --locked
+cargo install cargo-pgrx --git https://github.com/luxms/pgrx --tag v0.20.1.1 --version 0.20.1 --locked
 
 # 2. Initialize pgrx
 cargo pgrx init [-pg<POSTGRES_VERSION> <path to pg_config>]
