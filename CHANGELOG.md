@@ -5,7 +5,7 @@
 ### Fixed
 
 * Adopt Luxms pgrx `v0.20.1.1` to accept packaged PostgreSQL compiler metadata and diagnostic flags while preserving ABI checks.
-
+* Install matching Clang 17 and ICU development headers for MosOS packaging.
 * Select `xid8` from the installed server's `TransactionId` width, fixing Astra builds that enabled it for Postgres Pro Standard (#34).
 * Isolate Cargo output and PGRX configuration for each vendor, PostgreSQL version, and XID width across Astra, RPM, and ALT packages.
 
