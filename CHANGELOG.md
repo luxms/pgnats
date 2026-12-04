@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+* Select `xid8` from the installed server's `TransactionId` width, fixing Astra builds that enabled it for Postgres Pro Standard (#34).
+* Isolate Cargo output and PGRX configuration for each vendor, PostgreSQL version, and XID width across Astra, RPM, and ALT packages.
+
 ### Security
 
 * Apply the separate rust-in-peace source review: enforce administrative and foreign-server permissions, and validate callback identity and ownership.

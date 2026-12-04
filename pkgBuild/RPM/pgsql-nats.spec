@@ -80,46 +80,36 @@ cd %{_builddir}/%{name}-%{version}
 %if 0%{?el8} || 0%{?el9} || 0%{?el10}
 
 %if 0%{?pg_ver} < 17
-cargo pgrx init --pg%{pg_ver} /usr/bin/pg_server_config
-cargo pgrx package --pg-config /usr/bin/pg_server_config
+bash pkgBuild/package.sh postgresql %{pg_ver} /usr/bin/pg_server_config target/packages/postgresql-pg%{pg_ver}
 %else
-cargo pgrx init --pg%{pg_ver} /usr/pgsql-%{pg_ver}/bin/pg_config
-cargo pgrx package --pg-config /usr/pgsql-%{pg_ver}/bin/pg_config
+bash pkgBuild/package.sh postgresql %{pg_ver} /usr/pgsql-%{pg_ver}/bin/pg_config target/packages/postgresql-pg%{pg_ver}
 %endif
 
-%{__mv} target/release/pgnats-pg%{pg_ver}/* %{buildroot}/
+%{__mv} target/packages/postgresql-pg%{pg_ver}/* %{buildroot}/
 %endif
 
 %if 0%{?redos}
-cargo pgrx init --pg%{pg_ver} /usr/pgsql-%{pg_ver}/bin/pg_config
-cargo pgrx package --pg-config /usr/pgsql-%{pg_ver}/bin/pg_config
+bash pkgBuild/package.sh postgresql %{pg_ver} /usr/pgsql-%{pg_ver}/bin/pg_config target/packages/postgresql-pg%{pg_ver}
 %{__mkdir_p} %{buildroot}/usr/pgsql-%{pg_ver}/lib %{buildroot}/usr/pgsql-%{pg_ver}/share/extension
-%{__mv} target/release/pgnats-pg%{pg_ver}/usr/pgsql-%{pg_ver}/lib/* %{buildroot}/usr/pgsql-%{pg_ver}/lib/
-%{__mv} target/release/pgnats-pg%{pg_ver}/usr/pgsql-%{pg_ver}/share/extension/* %{buildroot}/usr/pgsql-%{pg_ver}/share/extension/
-rm -rf target
+%{__mv} target/packages/postgresql-pg%{pg_ver}/usr/pgsql-%{pg_ver}/lib/* %{buildroot}/usr/pgsql-%{pg_ver}/lib/
+%{__mv} target/packages/postgresql-pg%{pg_ver}/usr/pgsql-%{pg_ver}/share/extension/* %{buildroot}/usr/pgsql-%{pg_ver}/share/extension/
 
-cargo pgrx init --pg%{pg_ver} /opt/pgpro/std-%{pg_ver}/bin/pg_config
-cargo pgrx package --pg-config /opt/pgpro/std-%{pg_ver}/bin/pg_config
+bash pkgBuild/package.sh pgpro-std %{pg_ver} /opt/pgpro/std-%{pg_ver}/bin/pg_config target/packages/pgpro-std-pg%{pg_ver}
 %{__mkdir_p} %{buildroot}/opt/pgpro/std-%{pg_ver}/lib %{buildroot}/opt/pgpro/std-%{pg_ver}/share/extension
-%{__mv} target/release/pgnats-pg%{pg_ver}/opt/pgpro/std-%{pg_ver}/lib/* %{buildroot}/opt/pgpro/std-%{pg_ver}/lib/
-%{__mv} target/release/pgnats-pg%{pg_ver}/opt/pgpro/std-%{pg_ver}/share/extension/* %{buildroot}/opt/pgpro/std-%{pg_ver}/share/extension/
-rm -rf target
+%{__mv} target/packages/pgpro-std-pg%{pg_ver}/opt/pgpro/std-%{pg_ver}/lib/* %{buildroot}/opt/pgpro/std-%{pg_ver}/lib/
+%{__mv} target/packages/pgpro-std-pg%{pg_ver}/opt/pgpro/std-%{pg_ver}/share/extension/* %{buildroot}/opt/pgpro/std-%{pg_ver}/share/extension/
 
-cargo pgrx init --pg%{pg_ver} /opt/pgpro/ent-%{pg_ver}/bin/pg_config
-cargo pgrx package --features xid8 --pg-config /opt/pgpro/ent-%{pg_ver}/bin/pg_config
+bash pkgBuild/package.sh pgpro-ent %{pg_ver} /opt/pgpro/ent-%{pg_ver}/bin/pg_config target/packages/pgpro-ent-pg%{pg_ver}
 %{__mkdir_p} %{buildroot}/opt/pgpro/ent-%{pg_ver}/lib %{buildroot}/opt/pgpro/ent-%{pg_ver}/share/extension
-%{__mv} target/release/pgnats-pg%{pg_ver}/opt/pgpro/ent-%{pg_ver}/lib/* %{buildroot}/opt/pgpro/ent-%{pg_ver}/lib/
-%{__mv} target/release/pgnats-pg%{pg_ver}/opt/pgpro/ent-%{pg_ver}/share/extension/* %{buildroot}/opt/pgpro/ent-%{pg_ver}/share/extension/
-rm -rf target
+%{__mv} target/packages/pgpro-ent-pg%{pg_ver}/opt/pgpro/ent-%{pg_ver}/lib/* %{buildroot}/opt/pgpro/ent-%{pg_ver}/lib/
+%{__mv} target/packages/pgpro-ent-pg%{pg_ver}/opt/pgpro/ent-%{pg_ver}/share/extension/* %{buildroot}/opt/pgpro/ent-%{pg_ver}/share/extension/
 %endif
 
 %if 0%{?is_opensuse}
-cargo pgrx init --pg%{pg_ver} /usr/lib/postgresql%{pg_ver}/bin/pg_config --skip-version-check
-cargo pgrx package --pg-config /usr/lib/postgresql%{pg_ver}/bin/pg_config
+bash pkgBuild/package.sh postgresql %{pg_ver} /usr/lib/postgresql%{pg_ver}/bin/pg_config target/packages/postgresql-pg%{pg_ver}
 %{__mkdir_p} %{buildroot}/usr/lib/postgresql%{pg_ver}/lib64 %{buildroot}/usr/share/postgresql%{pg_ver}/extension
-%{__mv} target/release/pgnats-pg%{pg_ver}/usr/lib/postgresql%{pg_ver}/lib64/* %{buildroot}/usr/lib/postgresql%{pg_ver}/lib64/
-%{__mv} target/release/pgnats-pg%{pg_ver}/usr/share/postgresql%{pg_ver}/extension/* %{buildroot}/usr/share/postgresql%{pg_ver}/extension/
-rm -rf target
+%{__mv} target/packages/postgresql-pg%{pg_ver}/usr/lib/postgresql%{pg_ver}/lib64/* %{buildroot}/usr/lib/postgresql%{pg_ver}/lib64/
+%{__mv} target/packages/postgresql-pg%{pg_ver}/usr/share/postgresql%{pg_ver}/extension/* %{buildroot}/usr/share/postgresql%{pg_ver}/extension/
 %endif
 
 

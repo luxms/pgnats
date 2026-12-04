@@ -43,6 +43,12 @@ include:
       && DISTTAG=$(rpm -qp *.rpm --qf %{disttag})
       && echo "DISTTAG   ${DISTTAG}"
 
+packaging-tests:
+  stage: test
+  script:
+    - dnf -y install clang make python3
+    - python3 pkgBuild/test_package.py
+
 linter:
   stage: test
   parallel:

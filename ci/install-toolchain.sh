@@ -4,7 +4,7 @@ set -euo pipefail
 
 rust_version=$(sed -n 's/^rust-version = "\([^"]*\)"/\1/p' Cargo.toml)
 pgrx_version=$(cat .cargo-pgrx-version)
-pgrx_revision=$(sed -n 's|^source = "git+https://github.com/luxms/pgrx#\([a-f0-9]*\)"$|\1|p' Cargo.lock | head -n 1)
+pgrx_revision=$(sed -n 's|^source = "git+https://github.com/luxms/pgrx[^"#]*#\([a-f0-9]*\)"$|\1|p' Cargo.lock | head -n 1)
 test -n "$rust_version"
 test -n "$pgrx_revision"
 
