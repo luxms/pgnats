@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-04
+
 ### Fixed
 
 * Adopt Luxms pgrx `v0.20.1.1` to accept packaged PostgreSQL compiler metadata and diagnostic flags while preserving ABI checks.

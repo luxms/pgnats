@@ -1,0 +1,3 @@
+-- Security and Linux packaging fixes; no SQL schema or signature changes.
+-- Install the rebuilt library and restart PostgreSQL before updating the extension.
+-- Review callback ownership and foreign-server USAGE grants for the stricter checks.
