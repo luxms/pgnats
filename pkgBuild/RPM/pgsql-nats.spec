@@ -44,7 +44,7 @@ Disttag:        el%{rhel}
 
 %if 0%{?is_opensuse}
 # MosOS ships libclang 17; its default clang package still selects Clang 15.
-BuildRequires:  clang17
+BuildRequires:  clang17 libicu-devel
 Requires:       postgresql%{pg_ver}-server
 BuildRequires:  postgresql%{pg_ver}-server-devel
 Disttag:        mosos
