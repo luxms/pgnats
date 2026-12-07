@@ -48,7 +48,7 @@ cargo pgrx install \
 | t01 permanent PoC | **HANG** | worker `advisory` → `pgnats_launcher_message_bus`, launcher `MessageQueueSend`; final subscribe watchdog 124 |
 | t02 slow callback + concurrent subscribe | **HANG** | concurrent subscribe stalled past 5s |
 | t03 unrelated DB dispatched | **HANG** | second DB's subscribe stalled past 8s (cluster-wide) |
-| t04 saturation → 53400 | **HANG** | 8/8 subscribes hung (overload not bounded) |
+| t04 saturation → 53400 | **HANG** | large-subject `saturate()` blocked past the watchdog (first subscribe blocks on the bus lock) |
 | t05 oversized control message | PASS | byte-identical, ordered (regression guard; pre-fix stream already delivers) |
 | t06 worker kill + reconnect | PASS | launcher recovered; ALTER SERVER restarted a worker; callbacks flowed |
 | t07 callback flood | **HANG** | control subscribe not installed within 15s |
@@ -56,7 +56,8 @@ cargo pgrx install \
 | t09 missing-worker subscribe | **FAIL** | returned OK but silently lost |
 
 `run.sh` exits non-zero (ONE OR MORE TESTS FAILED / HUNG), as expected on
-pre-fix.
+pre-fix. The default `TESTS` is the in-pilot set `t01..t06, t09`; `t07`/`t08`
+are Phase 4/5 and are not run by default (still HANG on the pilot branch).
 
 ## Results — pre-fix v2.1.0, PG15
 
@@ -96,7 +97,13 @@ Final `SELECT nats_subscribe('perm.end', ...)` under `timeout 10` → exit 124.
 - t04's SQLSTATE 53400 assertion, t03's "dispatched" assertion, and t09's
   "no silent loss" assertion all require the launcher branch (`EnqueueError::
   Full` → 53400, head-of-line fix, no-silent-loss). On pre-fix they reproduce
-  the hang / silent loss.
+  the hang / silent loss. t04 requires `overload > 0` with SQLSTATE **53400**
+  (the test stops at the first 53400); it cannot pass vacuously on
+  `admitted > 0`. Its runtime is bounded by `DEADLINE` (default 30s), which
+  must exceed the launcher-branch enqueue deadline.
+- t07 (callback flood → control starvation) is Phase 4 and t08 (request-timeout
+  clamp) is Phase 5; neither is in the pilot `fix/launcher` branch, so both
+  remain HANG there and are excluded from the default test set.
 - The Rust queue-interface units (`src/pg_tests/queue_interface_tests.rs`) do
   not compile on v2.1.0 (the `try_recv_into`/`dsm_queue_size` symbols are
   absent); they are gated behind the `launcher-fix` feature.

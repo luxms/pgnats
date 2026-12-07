@@ -7,37 +7,68 @@
 # and that error must be the documented SQLSTATE 53400 (configuration limit
 # exceeded), not a generic timeout.
 #
-# The pre-fix enqueue (`send_message_to_launcher_with_retry`) blocks on
-# `bus.exclusive()` while the launcher holds the lock, and its retry loop uses
-# a bare `std::thread::sleep` with no CHECK_FOR_INTERRUPTS: backends hang
-# indefinitely. The fixed path returns `EnqueueError::Full` → SQLSTATE 53400.
+# This test genuinely fills the ingress ring (64 KiB = MESSAGE_BUS_SIZE) with
+# large-subject control messages so the launcher exhausts its budget and stops
+# draining; a subsequent subscribe then hits `EnqueueError::Full` -> SQLSTATE
+# 53400. `overload > 0` (not `admitted > 0`) is required, so the test cannot
+# pass vacuously on "everything was admitted".
 #
-# Admitted-command ordering is covered by the launcher branch's own mailbox
-# unit tests; this black-box test asserts the overload SQLSTATE + no-hang.
+# The pre-fix enqueue blocks on `bus.exclusive()` while the launcher holds the
+# lock: the first subscribe under saturation hangs indefinitely.
+#
+# Runtime is bounded: we stop at the FIRST 53400, so the cost is one enqueue
+# deadline (a launcher-branch constant) plus the admitted fill.
 
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
 TEST_NAME="t04_queue_saturation"
 
-DEADLINE=5
-N_SUBS=8
+# Saturation budget: enough large subjects to over-fill the 64 KiB ring
+# (~18 × (SAT_SUBJ_LEN + header)); the loop stops at the first 53400.
+N_SAT="${N_SAT:-64}"
+SAT_SUBJ_LEN="${SAT_SUBJ_LEN:-3500}"
+# Watchdog for the whole saturation. Must exceed the launcher-branch enqueue
+# deadline (the time a single overloaded subscribe waits before returning
+# EnqueueError::Full); bump via -e DEADLINE if the launcher uses a longer one.
+DEADLINE="${DEADLINE:-30}"
 
 start_cluster
 trap 'stop_cluster' EXIT
 setup_extension
 
 psql_run <<'SQL' >/dev/null
-CREATE TABLE public.sat_results (subject text PRIMARY KEY, status text, sqlstate text);
+CREATE TABLE public.sat_results (i int PRIMARY KEY, status text, sqlstate text);
 CREATE OR REPLACE FUNCTION public.slow(bytea) RETURNS text LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM pg_advisory_lock(4242);
   PERFORM pg_advisory_unlock(4242);
   RETURN 's';
 END $$;
+-- Issue subscribes with large subjects, recording each outcome, and stop at
+-- the first error (the overload). Returns the index of the first error, or 0
+-- if the ring was never filled.
+CREATE OR REPLACE FUNCTION public.saturate(n int, subjlen int) RETURNS int
+LANGUAGE plpgsql AS $$
+DECLARE i int; subj text; st text;
+BEGIN
+  FOR i IN 1..n LOOP
+    subj := 'sat' || i || repeat('x', subjlen);
+    BEGIN
+      PERFORM nats_subscribe(subj, 'pg_catalog.md5(bytea)'::regprocedure::oid);
+      INSERT INTO public.sat_results VALUES (i, 'admitted', NULL);
+    EXCEPTION WHEN OTHERS THEN
+      GET STACKED DIAGNOSTICS st = RETURNED_SQLSTATE;
+      INSERT INTO public.sat_results VALUES (i, 'error', st);
+      RETURN i;
+    END;
+  END LOOP;
+  RETURN 0;
+END $$;
 SQL
 sleep 2
 
-# Wedge the worker and force the launcher into the flush-wait.
+# Wedge the worker and force the launcher into the flush-wait (pre-fix) /
+# fill DB1's mailbox (fixed).
 psql_run -c "SELECT nats_subscribe('slow.sub', 'slow(bytea)'::regprocedure::oid);" >/dev/null
 wait_for_subscription 'slow.sub' 15 \
     || { dump_wait_events; finish FAIL "subscription slow.sub never installed"; }
@@ -48,43 +79,29 @@ trigger_callback_blocking 'slow.sub' 25 \
 psql_run -c "SELECT nats_subscribe('slow.mid', 'pg_catalog.md5(bytea)'::regprocedure::oid);" >/dev/null
 wait_for_wait_event 'pgnats_bgw_launcher%' 'MessageQueueSend' 15 \
     || { dump_wait_events; finish FAIL "launcher never flush-waited"; }
-log "worker wedged; launcher flush-waiting (ring delivery stalled)"
+log "worker wedged; launcher flush-waiting (delivery stalled)"
 
-# Saturate: issue N sequential subscribes, each in a DO block that records the
-# outcome + SQLSTATE, under its own watchdog.
-hangs=0
-admitted=0
-overload=0
-bad_sqlstate=0
-for i in $(seq 1 "$N_SUBS"); do
-    subj="sat.s$i"
-    rc="$(psql_watch "$DEADLINE" postgres \
-        "DO \$\$ BEGIN PERFORM nats_subscribe('$subj', 'pg_catalog.md5(bytea)'::regprocedure::oid); INSERT INTO public.sat_results VALUES ('$subj','admitted',NULL); EXCEPTION WHEN OTHERS THEN INSERT INTO public.sat_results VALUES ('$subj','error',SQLSTATE); END \$\$;")"
-    rc="${rc##*$'\n'}"
-    case "$rc" in
-        124) hangs=$((hangs+1)) ;;
-        *)   # completed; inspect the recorded outcome
-             st="$(psql_q -c "SELECT status || '|' || COALESCE(sqlstate,'-') FROM public.sat_results WHERE subject = '$subj';")"
-             case "$st" in
-                 admitted*) admitted=$((admitted+1)) ;;
-                 "error|53400") overload=$((overload+1)) ;;
-                 error*) bad_sqlstate=$((bad_sqlstate+1)) ;;
-             esac
-             ;;
-    esac
-done
+# Saturate under a watchdog: fill the ring, then observe the first 53400.
+rc="$(psql_watch "$DEADLINE" postgres "SELECT public.saturate($N_SAT, $SAT_SUBJ_LEN);")"
+rc="${rc##*$'\n'}"
 
 release_barrier
 wait "$LOCKER_PID" 2>/dev/null || true
 
-log "saturation: admitted=$admitted overload(53400)=$overload bad_sqlstate=$bad_sqlstate hangs=$hangs"
+# Count outcomes.
+admitted="$(psql_q -c "SELECT count(*) FROM public.sat_results WHERE status = 'admitted';")"
+overload_53400="$(psql_q -c "SELECT count(*) FROM public.sat_results WHERE status = 'error' AND sqlstate = '53400';")"
+bad_sqlstate="$(psql_q -c "SELECT count(*) FROM public.sat_results WHERE status = 'error' AND sqlstate <> '53400';")"
 
-if [ "$hangs" -gt 0 ]; then
-    finish HANG "$hangs/$N_SUBS subscribes hung under saturation (overload not bounded)"
-elif [ "$bad_sqlstate" -gt 0 ]; then
-    finish FAIL "$bad_sqlstate overload errors used an unexpected SQLSTATE (expected 53400)"
-elif [ "$overload" -gt 0 ] || [ "$admitted" -gt 0 ]; then
-    finish PASS "no hang; admitted=$admitted, bounded overload(53400)=$overload"
+log "saturation: admitted=$admitted overload(53400)=$overload_53400 bad_sqlstate=$bad_sqlstate"
+
+if [ "$rc" = "124" ]; then
+    dump_wait_events
+    finish HANG "saturation blocked past ${DEADLINE}s (overload not bounded)"
+elif [ "${bad_sqlstate:-0}" -gt 0 ]; then
+    finish FAIL "overload used an unexpected SQLSTATE (expected 53400)"
+elif [ "${overload_53400:-0}" -gt 0 ]; then
+    finish PASS "no hang; observed $overload_53400 overload(s) with SQLSTATE 53400 (admitted=$admitted)"
 else
-    finish FAIL "no subscribe completed and none hung (unexpected state)"
+    finish FAIL "no 53400 observed after $N_SAT subscribes — ring/budget was never filled (need a test-only budget knob?)"
 fi

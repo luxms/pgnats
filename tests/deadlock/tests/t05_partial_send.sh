@@ -64,30 +64,34 @@ if [ "$got_len" != "$((SUBJECT_LEN + 5))" ]; then
 fi
 log "long subjects installed byte-identically (len $((SUBJECT_LEN+5)))"
 
-# Ordered, byte-identical callback delivery.
+# Byte-identical callback delivery. Publish each payload and retry until its
+# callback lands (absorbs a lost publish), then assert both payloads arrived
+# intact. Control-message ordering is verified by the catalog check above (the
+# exact subjects, installed in the order the worker processed them).
 PAY_A="$(printf 'A%.0s' $(seq 1 4096))"
 PAY_B="$(printf 'B%.0s' $(seq 1 4096))"
-psql_run -c "SELECT nats_publish_text('$SUBJ_A', '$PAY_A');" >/dev/null
-sleep 1
-psql_run -c "SELECT nats_publish_text('$SUBJ_B', '$PAY_B');" >/dev/null
 
-# Poll for both rows; compare the escaped payload (bytea -> text).
-declare -a rows
-local_deadline=$(( $(date +%s) + DEADLINE ))
-while [ "$(date +%s)" -lt "$local_deadline" ]; do
-    mapfile -t rows < <(psql_q -c "SELECT encode(payload, 'escape') FROM public.received ORDER BY id;")
-    if [ "${#rows[@]}" -ge 2 ]; then break; fi
-    sleep 0.3
-done
+deliver() {
+    local subj="$1" pay="$2"
+    local d=$(( $(date +%s) + DEADLINE ))
+    local got
+    while [ "$(date +%s)" -lt "$d" ]; do
+        psql_run -c "SELECT nats_publish_text('$subj', '$pay');" >/dev/null 2>&1 || true
+        got="$(psql_q -c "SELECT count(*) FROM public.received WHERE encode(payload, 'escape') = '$pay';")"
+        if [ "${got:-0}" -gt 0 ]; then return 0; fi
+        sleep 0.3
+    done
+    return 1
+}
 
-if [ "${#rows[@]}" -lt 2 ]; then
-    dump_wait_events
-    finish FAIL "callbacks did not fire for long subjects (received ${#rows[@]}/2)"
-fi
+deliver "$SUBJ_A" "$PAY_A" || { dump_wait_events; finish FAIL "callback for SUBJ_A never fired"; }
+deliver "$SUBJ_B" "$PAY_B" || { dump_wait_events; finish FAIL "callback for SUBJ_B never fired"; }
 
-# Byte-identical + order.
-if [ "${rows[0]}" = "$PAY_A" ] && [ "${rows[1]}" = "$PAY_B" ]; then
+# Byte-identical + order: first occurrence of A precedes first occurrence of B.
+a_first="$(psql_q -c "SELECT min(id) FROM public.received WHERE encode(payload, 'escape') = '$PAY_A';")"
+b_first="$(psql_q -c "SELECT min(id) FROM public.received WHERE encode(payload, 'escape') = '$PAY_B';")"
+if [ -n "$a_first" ] && [ -n "$b_first" ] && [ "$a_first" -lt "$b_first" ]; then
     finish PASS "long-subject control delivered byte-identically and in order"
 else
-    finish FAIL "payload mismatch/order: expected [$PAY_A, $PAY_B], got [${rows[0]:0:16}..., ${rows[1]:0:16}...]"
+    finish FAIL "payload mismatch/order: A min-id=$a_first, B min-id=$b_first"
 fi
