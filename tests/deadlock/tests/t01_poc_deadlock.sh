@@ -45,27 +45,16 @@ trigger_callback_blocking 'perm.sub' 25 \
     || { dump_wait_events; finish FAIL "worker did not block on the advisory barrier"; }
 log "worker is blocked on the advisory barrier (deterministic)"
 
-# 4. Subscribe to a second subject. The launcher drains it and flush-waits on
-#    the (busy) worker, holding LAUNCHER_MESSAGE_BUS.
+# 4. Subscribe to a second subject. On pre-fix the launcher drains it and
+#    flush-waits on the busy worker, holding LAUNCHER_MESSAGE_BUS; on fixed it
+#    sends nonblocking. This wait state is a diagnostic, not an assertion.
 psql_run -c "SELECT nats_subscribe('perm.mid', 'pg_catalog.md5(bytea)'::regprocedure::oid);" >/dev/null
-
-if ! wait_for_wait_event 'pgnats_bgw_launcher%' 'MessageQueueSend' 15; then
-    log "launcher never entered MessageQueueSend; wait events:"
-    dump_wait_events
-    finish FAIL "launcher did not enter the flush-wait state"
-fi
-log "launcher is flush-waiting on the busy worker (holding the bus lock)"
+observe_wait_event 'pgnats_bgw_launcher%' 'MessageQueueSend' 5
 
 # 5. Release the barrier: the callback proceeds and its reentrant subscribe
-#    blocks on LAUNCHER_MESSAGE_BUS, held by the launcher.
+#    blocks on LAUNCHER_MESSAGE_BUS (pre-fix) or returns nonblocking (fixed).
 release_barrier
-
-if ! wait_for_wait_event 'pgnats_bgw_subscriber%' 'pgnats_launcher_message_bus' 15; then
-    log "worker never entered pgnats_launcher_message_bus; wait events:"
-    dump_wait_events
-    finish FAIL "worker did not block on the bus lock (deadlock not reproduced)"
-fi
-log "worker is blocked on pgnats_launcher_message_bus (deadlock cycle closed)"
+observe_wait_event 'pgnats_bgw_subscriber%' 'pgnats_launcher_message_bus' 5
 
 # 6. The observable assertion: a third subscribe must complete (fixed) or hang
 #    forever (pre-fix). Guarded by the external watchdog.

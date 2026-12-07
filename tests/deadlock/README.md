@@ -14,6 +14,7 @@ tests/deadlock/
   lib.sh       shared helpers (cluster lifecycle, psql, barrier, watchdog,
                wait-event polling)
   tests/
+    t00_build_identity.sh                    build-identity guard (preflight)
     t01_poc_deadlock.sh                     permanent PoC (finding A)
     t02_slow_callback_concurrent_subscribe.sh  transient stall (finding B)
     t03_unrelated_work_progress.sh          cross-database fairness (finding B,
@@ -48,15 +49,29 @@ docker run --rm \
 
 `run.sh`:
 
-1. `cargo pgrx install --pg-config /usr/lib/postgresql/$PGVER/bin/pg_config \
+1. `git config --global --add safe.directory` (git runs as root over the
+   host-owned bind mount), then `cargo clean -p pgnats` (force crate rebuild;
+   deps stay cached), then
+   `cargo pgrx install --pg-config /usr/lib/postgresql/$PGVER/bin/pg_config \
    --no-default-features --features "pg$PGVER,kv,object_store,sub" --cargo=--locked`
 2. boots a local `nats-server` (v2.11.4) on 127.0.0.1:4222;
-3. runs each test in the default set (in-pilot: `t01..t06`, `t09`) in a
-   **fresh disposable cluster** (initdb + `shared_preload_libraries='pgnats'` +
-   `max_worker_processes=32`), with an outer `timeout` so a hung harness fails
-   loudly rather than silently.
+3. runs each test in the default set (`t00` guard + in-pilot `t01..t06`, `t09`)
+   in a **fresh disposable cluster** (initdb + `shared_preload_libraries='pgnats'`
+   + `max_worker_processes=32`), with an outer `timeout` so a hung harness
+   fails loudly rather than silently.
 
-Env knobs: `PGVER` (15|17), `SKIP_INSTALL`, `TESTS` (glob),
+### Build-identity guard (t00)
+
+Because the shared `CARGO_TARGET_DIR` is reused across worktrees, cargo's
+mtime-based freshness can reuse a stale (pre-fix) artifact. `run.sh` forces the
+crate rebuild with `cargo clean -p pgnats`, and `t00_build_identity.sh` then
+queries the installed `pgnats_version().short_commit` and compares it to the
+worktree `HEAD` (or `EXPECT_COMMIT`), failing the run loudly on mismatch. It
+SKIPs when git metadata is unavailable in the container and no `EXPECT_COMMIT`
+is set (e.g. a linked-worktree bind mount that does not expose the shared
+`.git`), or when `SKIP_INSTALL=1`.
+
+Env knobs: `PGVER` (15|17), `SKIP_INSTALL`, `TESTS` (glob), `EXPECT_COMMIT`,
 `WATCHDOG_SECS`, `PER_TEST_TIMEOUT`, `SUBJECT_LEN`, `FLOOD`, `DEADLINE`.
 
 ## Design rules (do not weaken)
@@ -90,6 +105,7 @@ control buffering) and 5 (request-timeout clamp) are **not** in this pilot.
 
 | test | pre-fix v2.1.0 | fix/launcher (pilot) |
 |---|---|---|
+| t00 build-identity guard | PASS / SKIP (git metadata) | PASS (short_commit matches HEAD) |
 | t01 permanent PoC | **HANG** (deadlock reproduced) | PASS / BOUNDED_ERROR |
 | t02 slow callback + concurrent subscribe | **HANG** (transient stall) | PASS |
 | t03 unrelated DB dispatched | **HANG** (cluster-wide stall) | PASS (control dispatched) |
@@ -103,8 +119,12 @@ control buffering) and 5 (request-timeout clamp) are **not** in this pilot.
 
 `run.sh` asserts the *fixed* behavior and exits non-zero on any HANG/FAIL, so it
 doubles as a regression gate on the fixed branch and a reproducer on pre-fix.
+Each test branches on the launcher's wait state: if `MessageQueueSend` /
+`pgnats_launcher_message_bus` appear (pre-fix) it reports the HANG; if they are
+absent (fixed) it asserts the fixed outcome (completion / dispatch / 53400) and
+passes. It never fails merely because the pre-fix wait state is absent.
 
-The **default `TESTS` is the in-pilot set** (`t01..t06`, `t09`); the
+The **default `TESTS` is `t00` + the in-pilot set** (`t01..t06`, `t09`); the
 out-of-pilot Phase 4/5 tests (`t07`, `t08`) are not run by default. Run them
 explicitly once those phases land:
 

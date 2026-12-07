@@ -66,12 +66,10 @@ sleep 1
 trigger_callback_blocking 'slow.sub' 25 \
     || { dump_wait_events; finish FAIL "primary worker never blocked on the barrier"; }
 
-# Force the launcher into the flush-wait on the wedged worker, holding the
-# bus lock (pre-fix) / filling DB1's mailbox (fixed).
+# On pre-fix the launcher flush-waits on the wedged worker, holding the bus
+# lock; on fixed it fills DB1's mailbox nonblocking. Diagnostic, not assertion.
 psql_run -c "SELECT nats_subscribe('slow.mid', 'pg_catalog.md5(bytea)'::regprocedure::oid);" >/dev/null
-wait_for_wait_event 'pgnats_bgw_launcher%' 'MessageQueueSend' 15 \
-    || { dump_wait_events; finish FAIL "launcher never flush-waited"; }
-log "launcher wedged on primary worker; bus lock held"
+observe_wait_event 'pgnats_bgw_launcher%' 'MessageQueueSend' 5
 
 # The invariant: the unrelated database's subscribe must be DISPATCHED within
 # the deadline, i.e. installed in that database's catalog, not merely returned.

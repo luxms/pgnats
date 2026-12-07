@@ -21,16 +21,16 @@
 #   EXPECT_COMMIT    override the expected build short_commit (pre-fix baseline
 #                    runs only; default = `git rev-parse --short HEAD`)
 #
-# Default TESTS is the in-pilot set (t01..t06, t09). t07 (callback flood,
-# Phase 4) and t08 (request-timeout clamp, Phase 5) are out of scope for the
-# pilot fix/launcher branch and remain HANG there; run them explicitly once
-# those phases land:
+# Default TESTS is t00 (the build-identity guard) + the in-pilot set
+# (t01..t06, t09). t07 (callback flood, Phase 4) and t08 (request-timeout
+# clamp, Phase 5) are out of scope for the pilot fix/launcher branch and remain
+# HANG there; run them explicitly once those phases land:
 #   TESTS='/work/pgnats/tests/deadlock/tests/t*.sh'
 #
 # The shared CARGO_TARGET_DIR is reused across worktrees; cargo's mtime-based
 # freshness can otherwise reuse a stale (pre-fix) artifact. Two mitigations:
 #   1. `cargo clean -p pgnats` forces the crate rebuild (deps stay cached).
-#   2. a build-identity guard compares the installed `pgnats_version()`'s
+#   2. t00_build_identity.sh compares the installed `pgnats_version()`'s
 #      short_commit to the worktree HEAD and fails loudly on mismatch.
 #
 # Each test gets a fresh disposable cluster; nats-server is shared across the
@@ -42,11 +42,9 @@ cd "$(dirname "$0")"
 HARNESS_DIR="$(pwd)"
 REPO_ROOT="$(cd "$HARNESS_DIR/../.." && pwd)"
 
-source "$HARNESS_DIR/lib.sh"
-
 PGVER="${PGVER:-17}"
 SKIP_INSTALL="${SKIP_INSTALL:-0}"
-TESTS="${TESTS:-$HARNESS_DIR/tests/t0[1-6]_*.sh $HARNESS_DIR/tests/t09_*.sh}"
+TESTS="${TESTS:-$HARNESS_DIR/tests/t0[0-6]_*.sh $HARNESS_DIR/tests/t09_*.sh}"
 WATCHDOG_SECS="${WATCHDOG_SECS:-10}"
 PER_TEST_TIMEOUT="${PER_TEST_TIMEOUT:-120}"
 
@@ -56,9 +54,13 @@ NATS_HOST="${NATS_HOST:-127.0.0.1}"
 NATS_PORT="${NATS_PORT:-4222}"
 PGPORT="${PGPORT:-55432}"
 
-export PGVER WATCHDOG_SECS NATS_HOST NATS_PORT PGPORT
+export PGVER WATCHDOG_SECS NATS_HOST NATS_PORT PGPORT SKIP_INSTALL EXPECT_COMMIT
 
 log() { printf '[run.sh] %s\n' "$*" >&2; }
+
+# git runs as root over a host-owned bind-mount; trust the repo so shadow-rs
+# (in build.rs) and the build-identity guard can both read the commit.
+git config --global --add safe.directory "$REPO_ROOT" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # 1. Install the extension from the target worktree (once), forcing a rebuild.
@@ -83,59 +85,11 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Build-identity guard: the installed artifact must be built from this
-#    worktree's source. shadow-rs stamps the build commit into
-#    pgnats_version().short_commit, so a stale pre-fix artifact is detectable.
+# 2. Build-identity guard runs as the first test (t00_build_identity.sh), via
+#    the normal test loop below. It verifies the installed pgnats_version()'s
+#    short_commit matches the worktree HEAD (or EXPECT_COMMIT), so a stale
+#    pre-fix artifact reused from the shared CARGO_TARGET_DIR is detectable.
 # ---------------------------------------------------------------------------
-check_build_identity() {
-    local expected full built
-    if [ -n "${EXPECT_COMMIT:-}" ]; then
-        expected="$EXPECT_COMMIT"
-    else
-        full="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
-        expected="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || true)"
-        if [ -z "$expected" ]; then
-            log "WARN: git metadata unavailable in the container (the bind-mount only"
-            log "      exposes /work/pgnats, not the shared .git). Cannot verify build"
-            log "      identity; skipping the guard. Set EXPECT_COMMIT or mount the"
-            log "      .git directory to enable it."
-            return 0
-        fi
-    fi
-    log "build-identity guard: expected short_commit=$expected"
-
-    start_cluster
-    if ! psql_run -c "CREATE EXTENSION pgnats;" >/dev/null 2>&1; then
-        log "FATAL: CREATE EXTENSION failed during build-identity guard"
-        stop_cluster
-        exit 2
-    fi
-    built="$(psql_q -c "SELECT short_commit FROM pgnats_version();" 2>/dev/null | head -1)"
-    stop_cluster
-
-    # Accept an exact match, or a prefix of the full HEAD (guards against
-    # shadow-rs/git short-hash length differences).
-    ok=0
-    if [ -n "$built" ] && [ "$built" = "$expected" ]; then
-        ok=1
-    elif [ -n "$built" ] && [ -n "${full:-}" ] && [ "${full#"$built"}" != "$full" ]; then
-        ok=1
-    fi
-
-    if [ "$ok" -eq 1 ]; then
-        log "build-identity OK: installed short_commit=$built"
-        return 0
-    fi
-
-    log "FATAL: installed pgnats artifact does not match the worktree source"
-    log "  built short_commit = ${built:-<empty>}"
-    log "  expected (HEAD)    = $expected"
-    log "  Stale CARGO_TARGET_DIR artifact detected. Re-run with a clean target"
-    log "  dir, or set EXPECT_COMMIT to override (pre-fix baseline runs only)."
-    exit 2
-}
-
-check_build_identity
 
 # ---------------------------------------------------------------------------
 # 3. Boot a shared nats-server.
@@ -186,7 +140,7 @@ for test in "${test_scripts[@]}"; do
         echo "$result_line"
         RESULTS+=("${result_line#RESULT }")
         case "$result_line" in
-            *" PASS "*) ;;
+            *" PASS "* | *" SKIP "*) ;;
             *) overall=1 ;;
         esac
     fi

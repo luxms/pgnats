@@ -41,11 +41,10 @@ trigger_callback_blocking 'slow.sub' 25 \
     || { dump_wait_events; finish FAIL "worker never blocked on the barrier"; }
 log "worker busy in slow callback (barrier held)"
 
-# Make the launcher flush-wait on the busy worker, holding the bus lock.
+# On pre-fix the launcher flush-waits on the busy worker, holding the bus lock;
+# on fixed it sends nonblocking. Diagnostic, not an assertion.
 psql_run -c "SELECT nats_subscribe('slow.mid', 'pg_catalog.md5(bytea)'::regprocedure::oid);" >/dev/null
-wait_for_wait_event 'pgnats_bgw_launcher%' 'MessageQueueSend' 15 \
-    || { dump_wait_events; finish FAIL "launcher never flush-waited"; }
-log "launcher flush-waiting on the busy worker"
+observe_wait_event 'pgnats_bgw_launcher%' 'MessageQueueSend' 5
 
 # The invariant: a concurrent subscribe on another subject returns within the
 # deadline, even though the callback is still blocked on the barrier.
