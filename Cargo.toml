@@ -23,6 +23,13 @@ kv = []
 object_store = []
 sub = ["postcard", "reqwest"]
 
+# Compile-only gate for the queue-interface unit tests
+# (src/pg_tests/queue_interface_tests.rs). These exercise the FROZEN
+# launcher-branch interfaces (`RingQueue::try_recv_into`, `dsm_queue_size`)
+# which only exist after the fix/launcher branch is merged. Do NOT enable on
+# v2.1.0 (the symbols are absent). See tests/deadlock/README.md.
+launcher-fix = []
+
 [dependencies]
 anyhow = { version = "1.0", default-features = false }
 async-nats = { version = "0.47.0" }
