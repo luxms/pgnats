@@ -77,10 +77,9 @@ pub fn fdw_validator<const N: usize>(
                 db_oid: unsafe { sys::MyDatabaseId }.to_u32(),
                 config,
             },
-            5,
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(5),
         ) {
-            error!("{err}");
+            error!("{err:?}");
         }
     }
 }

@@ -495,8 +495,7 @@ pub(super) mod tests {
                 subject,
                 fn_name,
             },
-            5,
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(5),
         )
         .unwrap();
     }
@@ -510,8 +509,7 @@ pub(super) mod tests {
                 db_oid: unsafe { pgrx::pg_sys::MyDatabaseId.to_u32() },
                 master,
             },
-            5,
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(5),
         )
         .expect("Failed to send ChangeStatus message to launcher")
     }
@@ -528,8 +526,7 @@ pub(super) mod tests {
                 subject,
                 fn_name,
             },
-            5,
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(5),
         )
         .unwrap();
     }

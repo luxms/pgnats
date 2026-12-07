@@ -579,18 +579,19 @@ pub fn nats_subscribe(subject: String, fn_oid: pg_sys::Oid) -> anyhow::Result<()
     let fn_name = resolve_bytea_name(fn_oid)?
         .ok_or_else(|| anyhow::anyhow!("Failed to get function name"))?;
 
-    crate::bgw::launcher::send_message_to_launcher_with_retry(
-        &crate::bgw::LAUNCHER_MESSAGE_BUS,
-        crate::bgw::launcher::message::LauncherMessage::Subscribe {
-            // SAFETY: `MyDatabaseId` is a Postgres backend global which is initialized
-            // before extension code is executed. Postgres backends are single-threaded,
-            // and this variable is immutable after initialization.
-            db_oid: unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32(),
-            subject,
-            fn_name,
-        },
-        5,
-        std::time::Duration::from_secs(1),
+    crate::bgw::launcher::enqueue_result(
+        crate::bgw::launcher::send_message_to_launcher_with_retry(
+            &crate::bgw::LAUNCHER_MESSAGE_BUS,
+            crate::bgw::launcher::message::LauncherMessage::Subscribe {
+                // SAFETY: `MyDatabaseId` is a Postgres backend global which is initialized
+                // before extension code is executed. Postgres backends are single-threaded,
+                // and this variable is immutable after initialization.
+                db_oid: unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32(),
+                subject,
+                fn_name,
+            },
+            std::time::Duration::from_secs(5),
+        ),
     )
 }
 
@@ -624,17 +625,18 @@ pub fn nats_unsubscribe(subject: String, fn_oid: pg_sys::Oid) -> anyhow::Result<
     let fn_name = resolve_bytea_name(fn_oid)?
         .ok_or_else(|| anyhow::anyhow!("Failed to get function name"))?;
 
-    crate::bgw::launcher::send_message_to_launcher_with_retry(
-        &crate::bgw::LAUNCHER_MESSAGE_BUS,
-        crate::bgw::launcher::message::LauncherMessage::Unsubscribe {
-            // SAFETY: `MyDatabaseId` is a Postgres backend global which is initialized
-            // before extension code is executed. Postgres backends are single-threaded,
-            // and this variable is immutable after initialization.
-            db_oid: unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32(),
-            subject,
-            fn_name,
-        },
-        5,
-        std::time::Duration::from_secs(1),
+    crate::bgw::launcher::enqueue_result(
+        crate::bgw::launcher::send_message_to_launcher_with_retry(
+            &crate::bgw::LAUNCHER_MESSAGE_BUS,
+            crate::bgw::launcher::message::LauncherMessage::Unsubscribe {
+                // SAFETY: `MyDatabaseId` is a Postgres backend global which is initialized
+                // before extension code is executed. Postgres backends are single-threaded,
+                // and this variable is immutable after initialization.
+                db_oid: unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32(),
+                subject,
+                fn_name,
+            },
+            std::time::Duration::from_secs(5),
+        ),
     )
 }
