@@ -199,6 +199,19 @@ trigger_callback_blocking() {
     return 1
 }
 
+# Observe a wait event as a diagnostic, never failing. The pre-fix launcher
+# flush-waits (MessageQueueSend) and the pre-fix worker blocks on the bus lock
+# (pgnats_launcher_message_bus); the fixed code does neither, so their absence
+# is the expected "fixed" signal, not a test failure.
+observe_wait_event() {
+    local pattern="$1" wait_event="$2" timeout_s="${3:-5}"
+    if wait_for_wait_event "$pattern" "$wait_event" "$timeout_s"; then
+        log "observed $wait_event on '$pattern' (pre-fix marker)"
+    else
+        log "did NOT observe $wait_event on '$pattern' (fixed: nonblocking path)"
+    fi
+}
+
 # Dump a compact wait-event line for every pgnats backend, for diagnostics.
 dump_wait_events() {
     psql_q -c "SELECT backend_type || '|' || COALESCE(wait_event_type,'-') || '|' || COALESCE(wait_event,'-') || '|' || COALESCE(state,'-') FROM pg_stat_activity WHERE backend_type LIKE 'pgnats%' ORDER BY backend_type" 2>/dev/null || true

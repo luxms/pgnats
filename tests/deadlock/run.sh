@@ -5,7 +5,7 @@
 # worktree bind-mounted at /work/pgnats and CARGO_TARGET_DIR=/build/target:
 #
 #   docker run --rm \
-#     -v /home/ddorofeev/pgnats-ghsa-tests:/work/pgnats \
+#     -v /home/ddorofeev/<worktree>:/work/pgnats \
 #     -v /home/ddorofeev/pgnats-build/target:/build/target \
 #     -e CARGO_TARGET_DIR=/build/target \
 #     -e PGVER=17 \
@@ -14,16 +14,24 @@
 #
 # Env knobs:
 #   PGVER            15 | 17                       (default 17)
-#   SKIP_INSTALL     1 to skip `cargo pgrx install`
+#   SKIP_INSTALL     1 to skip `cargo pgrx install` (and the identity guard)
 #   TESTS            glob(s) of tests/ scripts     (default: in-pilot set)
 #   WATCHDOG_SECS    per-step watchdog seconds     (default 10)
 #   PER_TEST_TIMEOUT outer watchdog per test       (default 120)
+#   EXPECT_COMMIT    override the expected build short_commit (pre-fix baseline
+#                    runs only; default = `git rev-parse --short HEAD`)
 #
-# Default TESTS is the in-pilot set (t01..t06, t09). t07 (callback flood,
-# Phase 4) and t08 (request-timeout clamp, Phase 5) are out of scope for the
-# pilot fix/launcher branch and remain HANG there; run them explicitly once
-# those phases land:
+# Default TESTS is t00 (the build-identity guard) + the in-pilot set
+# (t01..t06, t09). t07 (callback flood, Phase 4) and t08 (request-timeout
+# clamp, Phase 5) are out of scope for the pilot fix/launcher branch and remain
+# HANG there; run them explicitly once those phases land:
 #   TESTS='/work/pgnats/tests/deadlock/tests/t*.sh'
+#
+# The shared CARGO_TARGET_DIR is reused across worktrees; cargo's mtime-based
+# freshness can otherwise reuse a stale (pre-fix) artifact. Two mitigations:
+#   1. `cargo clean -p pgnats` forces the crate rebuild (deps stay cached).
+#   2. t00_build_identity.sh compares the installed `pgnats_version()`'s
+#      short_commit to the worktree HEAD and fails loudly on mismatch.
 #
 # Each test gets a fresh disposable cluster; nats-server is shared across the
 # run. A test that hangs is caught by the outer watchdog and reported as
@@ -36,7 +44,7 @@ REPO_ROOT="$(cd "$HARNESS_DIR/../.." && pwd)"
 
 PGVER="${PGVER:-17}"
 SKIP_INSTALL="${SKIP_INSTALL:-0}"
-TESTS="${TESTS:-$HARNESS_DIR/tests/t0[1-6]_*.sh $HARNESS_DIR/tests/t09_*.sh}"
+TESTS="${TESTS:-$HARNESS_DIR/tests/t0[0-6]_*.sh $HARNESS_DIR/tests/t09_*.sh}"
 WATCHDOG_SECS="${WATCHDOG_SECS:-10}"
 PER_TEST_TIMEOUT="${PER_TEST_TIMEOUT:-120}"
 
@@ -46,14 +54,20 @@ NATS_HOST="${NATS_HOST:-127.0.0.1}"
 NATS_PORT="${NATS_PORT:-4222}"
 PGPORT="${PGPORT:-55432}"
 
-export PGVER WATCHDOG_SECS NATS_HOST NATS_PORT PGPORT
+export PGVER WATCHDOG_SECS NATS_HOST NATS_PORT PGPORT SKIP_INSTALL EXPECT_COMMIT
 
 log() { printf '[run.sh] %s\n' "$*" >&2; }
 
+# git runs as root over a host-owned bind-mount; trust the repo so shadow-rs
+# (in build.rs) and the build-identity guard can both read the commit.
+git config --global --add safe.directory "$REPO_ROOT" 2>/dev/null || true
+
 # ---------------------------------------------------------------------------
-# 1. Install the extension from the target worktree (once).
+# 1. Install the extension from the target worktree (once), forcing a rebuild.
 # ---------------------------------------------------------------------------
 if [ "$SKIP_INSTALL" != "1" ]; then
+    log "cargo clean -p pgnats (force crate rebuild; deps stay cached)"
+    ( cd "$REPO_ROOT" && cargo clean -p pgnats )
     log "installing pgnats for pg$PGVER (features pg$PGVER,kv,object_store,sub)"
     ( cd "$REPO_ROOT" && \
       cargo pgrx install \
@@ -71,7 +85,14 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Boot a shared nats-server.
+# 2. Build-identity guard runs as the first test (t00_build_identity.sh), via
+#    the normal test loop below. It verifies the installed pgnats_version()'s
+#    short_commit matches the worktree HEAD (or EXPECT_COMMIT), so a stale
+#    pre-fix artifact reused from the shared CARGO_TARGET_DIR is detectable.
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 3. Boot a shared nats-server.
 # ---------------------------------------------------------------------------
 log "starting nats-server on $NATS_HOST:$NATS_PORT"
 NATS_DIR="$(mktemp -d /tmp/pgnats-nats.XXXXXX)"
@@ -86,7 +107,7 @@ for i in $(seq 1 50); do
 done
 
 # ---------------------------------------------------------------------------
-# 3. Run each test in a fresh cluster.
+# 4. Run each test in a fresh cluster.
 # ---------------------------------------------------------------------------
 declare -a RESULTS
 overall=0
@@ -119,14 +140,14 @@ for test in "${test_scripts[@]}"; do
         echo "$result_line"
         RESULTS+=("${result_line#RESULT }")
         case "$result_line" in
-            *" PASS "*) ;;
+            *" PASS "* | *" SKIP "*) ;;
             *) overall=1 ;;
         esac
     fi
 done
 
 # ---------------------------------------------------------------------------
-# 4. Summary
+# 5. Summary
 # ---------------------------------------------------------------------------
 echo
 echo "======================================================"

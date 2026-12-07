@@ -1,9 +1,10 @@
-# Harness validation — pre-fix pgnats v2.1.0 (`81bcb50`)
+# Harness validation — pre-fix v2.1.0 and fixed main
 
-Target worktree: `/home/ddorofeev/pgnats-ghsa-tests` (branch `fix/tests`, base
-v2.1.0). Builder image `pgnats-builder:pg15pg17` (PG 15.20 / 17.12,
-cargo-pgrx 0.20.1, NATS 2.11.4). Shared target dir
-`/home/ddorofeev/pgnats-build/target`.
+Pre-fix target worktree: `/home/ddorofeev/pgnats-ghsa-tests` (branch
+`fix/tests`, base v2.1.0). Fixed target: `/home/ddorofeev/pgnats-ghsa-6prf-2g74-m883`
+(branch `advisory-fix-1`, `29269c9`), run with this harness's `tests/deadlock/`
+overlaid. Builder image `pgnats-builder:pg15pg17` (PG 15.20 / 17.12, cargo-pgrx
+0.20.1, NATS 2.11.4). Shared target dir `/home/ddorofeev/pgnats-build/target`.
 
 ## Exact commands
 
@@ -74,6 +75,26 @@ Identical to PG17:
 | t07 | HANG |
 | t08 | HANG |
 | t09 | FAIL |
+
+## Results — fixed main `advisory-fix-1` (`29269c9`), PG17
+
+Run via overlay mount (fixed source + this harness's `tests/deadlock/`), which
+also exercises the build-identity guard:
+
+| test | result | notes |
+|---|---|---|
+| t00 build-identity guard | PASS | installed `short_commit` = `29269c9` |
+| t01 permanent PoC | PASS | final subscribe completed within 10s |
+| t02 slow callback + concurrent subscribe | PASS | concurrent subscribe returned within 5s |
+| t03 unrelated DB dispatched | PASS | dispatched (installed) within 8s |
+| t04 saturation → 53400 | PASS | 1 overload with SQLSTATE 53400 (admitted=56), no hang |
+| t05 oversized control message | PASS | byte-identical, ordered |
+| t06 worker kill + reconnect | PASS | launcher released lock; worker restarted; callbacks flowed |
+| t09 missing-worker subscribe | PASS | launcher restarted the worker and installed the subscription |
+
+`ALL TESTS PASS`. The build-identity guard confirmed the installed artifact was
+rebuilt from the fixed source (not a stale pre-fix artifact from the shared
+`CARGO_TARGET_DIR`).
 
 ## Key evidence (PG17, t01)
 
