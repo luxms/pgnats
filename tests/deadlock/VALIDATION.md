@@ -128,3 +128,19 @@ Final `SELECT nats_subscribe('perm.end', ...)` under `timeout 10` → exit 124.
 - The Rust queue-interface units (`src/pg_tests/queue_interface_tests.rs`) do
   not compile on v2.1.0 (the `try_recv_into`/`dsm_queue_size` symbols are
   absent); they are gated behind the `launcher-fix` feature.
+
+## Clean-target PG15 (final branch `62b035b`)
+
+Fresh `CARGO_TARGET_DIR`, `PGVER=15`, build-identity guard active:
+
+```
+t00_build_identity PASS installed short_commit matches source (62b035b)
+t01_poc_deadlock PASS final subscribe completed within 10s
+t02_slow_callback_concurrent_subscribe PASS concurrent subscribe returned within 5s while callback still blocked
+t03_unrelated_work_progress PASS unrelated database's subscribe was dispatched (installed) within 8s
+t04_queue_saturation PASS no hang; observed 1 overload(s) with SQLSTATE 53400 (admitted=56)
+t05_partial_send PASS long-subject control delivered byte-identically and in order
+t06_worker_kill_reconnect PASS worker kill + config-change recovery: launcher released the lock, worker restarted, callbacks flow
+t09_missing_worker_subscribe PASS launcher restarted the worker and installed the subscription
+ALL TESTS PASS
+```
