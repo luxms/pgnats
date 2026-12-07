@@ -22,13 +22,14 @@ use crate::{
 /// Error surfaced while dispatching a drained launcher message.
 #[derive(Debug)]
 pub enum DispatchError {
-    /// A worker mailbox budget is exhausted. The launcher must stop draining
-    /// the ingress ring and retry next cycle (backpressure) — the message is
-    /// never silently dropped.
-    Overload,
-    /// The message could not be handled for some other reason; the caller logs
+    /// The message must be retried next cycle (kept in the scratch, in order).
+    /// Carries the target database OID so the dispatcher can skip later spans
+    /// for the same worker while still serving others. Covers a full mailbox
+    /// and a worker that is still starting.
+    Defer(u32),
+    /// The message can never be delivered; the caller logs an explicit failure
     /// and drops it.
-    Other(anyhow::Error),
+    Failed(anyhow::Error),
 }
 
 #[derive(Default)]
@@ -240,7 +241,7 @@ impl LauncherContext {
         } else if !self.pending_workers.contains_key(&db_oid) {
             let db_name = self
                 .start_subscribe_worker(db_oid, entry_point)
-                .map_err(DispatchError::Other)?;
+                .map_err(DispatchError::Failed)?;
 
             Ok(Some(db_name))
         } else {
@@ -342,8 +343,12 @@ impl LauncherContext {
     }
 
     /// Enqueue a serialized control message for a running worker, enforcing the
-    /// per-worker and global byte budgets. A missing worker is ignored (the
-    /// worker is not running yet; the caller may start it separately).
+    /// per-worker and global byte budgets.
+    ///
+    /// - mailbox full → `Defer(db_oid)` (retry next cycle, in order);
+    /// - worker still starting → `Defer(db_oid)`;
+    /// - no worker at all / oversized payload / serialization failure →
+    ///   `Failed` (an explicit, logged failure — never a silent drop).
     fn enqueue_control(
         &mut self,
         db_oid: u32,
@@ -351,11 +356,11 @@ impl LauncherContext {
         kind: ControlKind,
     ) -> Result<(), DispatchError> {
         let payload =
-            postcard::to_stdvec(&msg).map_err(|e| DispatchError::Other(anyhow::Error::new(e)))?;
+            postcard::to_stdvec(&msg).map_err(|e| DispatchError::Failed(anyhow::Error::new(e)))?;
 
         // A single oversized message can never be admitted.
         if payload.len() > MAX_MAILBOX_BYTES_PER_WORKER {
-            return Err(DispatchError::Other(anyhow::anyhow!(
+            return Err(DispatchError::Failed(anyhow::anyhow!(
                 "control message of {} bytes exceeds per-worker mailbox budget",
                 payload.len()
             )));
@@ -365,24 +370,31 @@ impl LauncherContext {
         // worker entry.
         let global_bytes: usize = self.workers.values().map(|e| e.mailbox.byte_len()).sum();
 
-        let Some(entry) = self.workers.get_mut(&db_oid) else {
-            // No running worker for this database; drop (pre-existing behaviour).
+        if let Some(entry) = self.workers.get_mut(&db_oid) {
+            let over_budget = entry.mailbox.byte_len().saturating_add(payload.len())
+                > MAX_MAILBOX_BYTES_PER_WORKER
+                || global_bytes.saturating_add(payload.len()) > MAX_MAILBOX_BYTES_GLOBAL
+                || entry.mailbox.len() >= MAX_MAILBOX_MESSAGES_PER_WORKER;
+
+            if over_budget {
+                return Err(DispatchError::Defer(db_oid));
+            }
+
+            let seq = self.seq;
+            self.seq = self.seq.saturating_add(1);
+            entry.mailbox.push(payload, kind, seq);
+
             return Ok(());
-        };
-
-        let over_budget = entry.mailbox.byte_len().saturating_add(payload.len())
-            > MAX_MAILBOX_BYTES_PER_WORKER
-            || global_bytes.saturating_add(payload.len()) > MAX_MAILBOX_BYTES_GLOBAL
-            || entry.mailbox.len() >= MAX_MAILBOX_MESSAGES_PER_WORKER;
-
-        if over_budget {
-            return Err(DispatchError::Overload);
         }
 
-        let seq = self.seq;
-        self.seq = self.seq.saturating_add(1);
-        entry.mailbox.push(payload, kind, seq);
+        // No running worker for this database.
+        if self.pending_workers.contains_key(&db_oid) {
+            // The worker is still starting; defer until it registers.
+            return Err(DispatchError::Defer(db_oid));
+        }
 
-        Ok(())
+        Err(DispatchError::Failed(anyhow::anyhow!(
+            "no background worker for database {db_oid}; subscription not installed"
+        )))
     }
 }

@@ -99,58 +99,80 @@ impl<const N: usize> LauncherScratch<N> {
         corrupt
     }
 
-    /// Decode and dispatch every pending span. Stops (leaving the current and
-    /// remaining spans buffered for the next cycle) when the dispatch reports
-    /// an overload, so no admitted message is silently dropped.
+    /// Decode and dispatch every pending span.
+    ///
+    /// A `Defer(db_oid)` keeps the current span (and, to preserve order, every
+    /// later span for that same worker) buffered for the next cycle, while
+    /// spans for other workers continue to be dispatched — so one full worker
+    /// mailbox does not head-of-line block other databases. A `Failed` error is
+    /// logged and the span is consumed (an explicit, non-silent drop).
     #[allow(clippy::indexing_slicing)]
-    fn dispatch(&mut self, ctx: &mut LauncherContext, entry_point: &str) {
-        let mut consumed = 0usize;
+    fn dispatch<F>(&mut self, mut dispatch_fn: F)
+    where
+        F: FnMut(LauncherMessage) -> Result<(), DispatchError>,
+    {
+        let mut keep = vec![false; self.spans.len()];
+        let mut blocked: Option<u32> = None;
 
-        for span in &self.spans {
+        for (i, span) in self.spans.iter().enumerate() {
             let raw = &self.bytes[span.start as usize..span.start as usize + span.len as usize];
 
-            match postcard::from_bytes::<LauncherMessage>(raw) {
+            let msg = match postcard::from_bytes::<LauncherMessage>(raw) {
                 Err(err) => {
                     warn!("Failed to decode launcher message: {}", err);
-                    consumed += 1;
+                    continue; // consume (drop a corrupt frame)
                 }
-                Ok(msg) => match ctx.dispatch_message(msg, entry_point) {
-                    Ok(()) => consumed += 1,
-                    Err(DispatchError::Overload) => break,
-                    Err(DispatchError::Other(err)) => {
-                        warn!("Failed to dispatch launcher message: {}", err);
-                        consumed += 1;
-                    }
-                },
+                Ok(msg) => msg,
+            };
+
+            let db = msg.db_oid();
+
+            if blocked == Some(db) {
+                // A prior span for this worker was deferred; keep this one too,
+                // in order, and keep serving other workers.
+                keep[i] = true;
+                continue;
+            }
+
+            match dispatch_fn(msg) {
+                Ok(()) => {}
+                Err(DispatchError::Defer(db_oid)) => {
+                    keep[i] = true;
+                    blocked = Some(db_oid);
+                }
+                Err(DispatchError::Failed(err)) => {
+                    warn!("Failed to dispatch launcher message: {}", err);
+                    // consume (explicitly dropped; the reason was logged)
+                }
             }
         }
 
-        self.compact(consumed);
+        self.compact_keep(&keep);
     }
 
-    /// Drop the first `consumed` spans and slide the rest to the front.
+    /// Rebuild the byte arena and span list, retaining only the kept spans in
+    /// their original order (supporting non-prefix consumption).
     #[allow(clippy::indexing_slicing)]
-    fn compact(&mut self, consumed: usize) {
-        if consumed == 0 {
-            return;
+    fn compact_keep(&mut self, keep: &[bool]) {
+        let old_spans = std::mem::take(&mut self.spans);
+        let mut new_used = 0usize;
+        let mut new_spans = Vec::with_capacity(old_spans.len());
+
+        for (i, span) in old_spans.iter().enumerate() {
+            if keep.get(i).copied().unwrap_or(false) {
+                let start = span.start as usize;
+                let len = span.len as usize;
+                self.bytes.copy_within(start..start + len, new_used);
+                new_spans.push(ScratchSpan {
+                    start: new_used as u32,
+                    len: span.len,
+                });
+                new_used += len;
+            }
         }
 
-        if consumed >= self.spans.len() {
-            self.spans.clear();
-            self.used = 0;
-            return;
-        }
-
-        let first = self.spans[consumed].start as usize;
-
-        self.bytes.copy_within(first..self.used, 0);
-
-        for span in &mut self.spans[consumed..] {
-            span.start -= first as u32;
-        }
-
-        self.spans.drain(..consumed);
-        self.used -= first;
+        self.spans = new_spans;
+        self.used = new_used;
     }
 }
 
@@ -229,7 +251,7 @@ pub fn process_launcher_bus<const N: usize>(
         );
     }
 
-    scratch.dispatch(ctx, entry_point);
+    scratch.dispatch(|msg| ctx.dispatch_message(msg, entry_point));
 }
 
 /// Errors surfaced by the backend enqueue retry path.
@@ -237,7 +259,8 @@ pub fn process_launcher_bus<const N: usize>(
 pub enum EnqueueError {
     /// The launcher message bus is full (overload). Maps to SQLSTATE 53400.
     Full,
-    /// The deadline elapsed before the message could be admitted.
+    /// The deadline elapsed while the bus was full; retained as an alias of the
+    /// overload case and also maps to SQLSTATE 53400.
     Timeout,
     /// Reserved for completeness; interrupts unwind via `check_for_interrupts`
     /// rather than being returned.
@@ -271,43 +294,58 @@ pub fn send_message_to_launcher_with_retry<const N: usize>(
     msg: LauncherMessage,
     deadline: std::time::Duration,
 ) -> Result<(), EnqueueError> {
-    let data = postcard::to_stdvec(&msg).map_err(|e| EnqueueError::Serialize(anyhow::Error::new(e)))?;
+    let data =
+        postcard::to_stdvec(&msg).map_err(|e| EnqueueError::Serialize(anyhow::Error::new(e)))?;
 
+    retry_loop(
+        || bus.exclusive().try_send(&data).is_ok(),
+        |wait_for| {
+            // An interrupt (query cancel / terminate) unwinds from here.
+            pgrx::check_for_interrupts();
+
+            // SAFETY: `MyLatch` is the current backend's latch, valid in every
+            // backend process; the wait is bounded and exits on postmaster death.
+            unsafe {
+                sys::WaitLatch(
+                    sys::MyLatch,
+                    (sys::WL_LATCH_SET | sys::WL_TIMEOUT | sys::WL_EXIT_ON_PM_DEATH) as i32,
+                    wait_for.as_millis() as i64,
+                    ENQUEUE_WAIT_EVENT,
+                );
+                sys::ResetLatch(sys::MyLatch);
+            }
+        },
+        deadline,
+    )
+}
+
+/// Pure retry core: call `try_send` until it succeeds or `deadline` elapses,
+/// sleeping for a bounded, exponentially-increasing `wait` between attempts.
+/// Returns `EnqueueError::Full` when the bus is still full at the deadline (the
+/// overload case that surfaces as SQLSTATE 53400).
+fn retry_loop(
+    mut try_send: impl FnMut() -> bool,
+    mut wait: impl FnMut(std::time::Duration),
+    deadline: std::time::Duration,
+) -> Result<(), EnqueueError> {
     let started = std::time::Instant::now();
     let mut attempt: u32 = 0;
 
     loop {
-        // try_send under a temporary guard, released before any wait.
-        let sent = { bus.exclusive().try_send(&data).is_ok() };
-        if sent {
+        if try_send() {
             return Ok(());
         }
 
-        // An interrupt (query cancel / terminate) unwinds from here.
-        pgrx::check_for_interrupts();
-
         let elapsed = started.elapsed();
         if elapsed >= deadline {
-            return Err(EnqueueError::Timeout);
+            return Err(EnqueueError::Full);
         }
 
-        // Bounded exponential backoff, capped by the remaining deadline.
         let backoff_ms = 1u64 << attempt.min(6);
         let backoff = std::time::Duration::from_millis(backoff_ms);
-        let wait = backoff.min(deadline.saturating_sub(elapsed));
+        let wait_for = backoff.min(deadline - elapsed);
 
-        // SAFETY: `MyLatch` is the current backend's latch, valid in every
-        // backend process; the wait is bounded and exits on postmaster death.
-        unsafe {
-            sys::WaitLatch(
-                sys::MyLatch,
-                (sys::WL_LATCH_SET | sys::WL_TIMEOUT | sys::WL_EXIT_ON_PM_DEATH) as i32,
-                wait.as_millis() as i64,
-                ENQUEUE_WAIT_EVENT,
-            );
-            sys::ResetLatch(sys::MyLatch);
-        }
-
+        wait(wait_for);
         attempt = attempt.saturating_add(1);
     }
 }
@@ -319,7 +357,7 @@ pub fn send_message_to_launcher_with_retry<const N: usize>(
 pub fn enqueue_result(result: Result<(), EnqueueError>) -> anyhow::Result<()> {
     match result {
         Ok(()) => Ok(()),
-        Err(EnqueueError::Full) => {
+        Err(EnqueueError::Full) | Err(EnqueueError::Timeout) => {
             pgrx::ereport!(
                 pgrx::PgLogLevel::ERROR,
                 pgrx::PgSqlErrorCode::ERRCODE_CONFIGURATION_LIMIT_EXCEEDED,
@@ -328,9 +366,6 @@ pub fn enqueue_result(result: Result<(), EnqueueError>) -> anyhow::Result<()> {
             // `ereport!(ERROR)` unwinds and never reaches this line.
             Err(anyhow::anyhow!("pgnats launcher message bus is overloaded"))
         }
-        Err(EnqueueError::Timeout) => Err(anyhow::anyhow!(
-            "timed out waiting to submit the launcher message"
-        )),
         Err(EnqueueError::Interrupted) => Err(anyhow::anyhow!(
             "interrupted while submitting the launcher message"
         )),
@@ -359,5 +394,106 @@ fn add_subscribe_workers(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{retry_loop, EnqueueError, LauncherScratch};
+    use crate::bgw::{
+        launcher::{context::DispatchError, message::LauncherMessage},
+        ring_queue::RingQueue,
+    };
+
+    #[test]
+    fn test_retry_loop_returns_full_on_deadline() {
+        let mut waits = 0usize;
+        let result = retry_loop(
+            || false, // the bus stays full
+            |_wait| waits += 1,
+            std::time::Duration::from_millis(5),
+        );
+        assert!(matches!(result, Err(EnqueueError::Full)));
+        assert!(waits > 0);
+    }
+
+    #[test]
+    fn test_retry_loop_succeeds_when_space_available() {
+        let mut attempts = 0usize;
+        let result = retry_loop(
+            || {
+                attempts += 1;
+                attempts >= 2 // succeeds on the 2nd attempt
+            },
+            |_wait| {},
+            std::time::Duration::from_secs(1),
+        );
+        assert!(matches!(result, Ok(())));
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn test_dispatch_skips_blocked_worker_but_continues_others() {
+        const CAP: usize = 1024;
+        let mut queue = RingQueue::<CAP>::default();
+        let messages = [
+            LauncherMessage::Subscribe {
+                db_oid: 1,
+                subject: "s1".into(),
+                fn_name: "f1".into(),
+            },
+            LauncherMessage::Subscribe {
+                db_oid: 2,
+                subject: "s2".into(),
+                fn_name: "f2".into(),
+            },
+            LauncherMessage::Subscribe {
+                db_oid: 1,
+                subject: "s3".into(),
+                fn_name: "f3".into(),
+            },
+        ];
+        for msg in &messages {
+            queue.try_send(&postcard::to_stdvec(msg).unwrap()).unwrap();
+        }
+
+        let mut scratch = LauncherScratch::<CAP>::new();
+        assert!(!scratch.drain_into(&mut queue));
+        assert_eq!(scratch.spans.len(), 3);
+
+        // Worker 2's mailbox is full; worker 1 must still be served.
+        let mut dispatched = Vec::new();
+        scratch.dispatch(|msg| {
+            let db = msg.db_oid();
+            if db == 2 {
+                Err(DispatchError::Defer(2))
+            } else {
+                dispatched.push(db);
+                Ok(())
+            }
+        });
+
+        // Both worker-1 messages were dispatched despite worker 2 blocking, and
+        // only the worker-2 span remains (preserved, in order).
+        assert_eq!(dispatched, vec![1, 1]);
+        assert_eq!(scratch.spans.len(), 1);
+
+        // Next pass: worker 2 has room; its deferred message is delivered intact.
+        scratch.dispatch(|msg| {
+            dispatched.push(msg.db_oid());
+            Ok(())
+        });
+        assert_eq!(dispatched, vec![1, 1, 2]);
+        assert_eq!(scratch.spans.len(), 0);
+    }
+
+    #[test]
+    fn test_overload_sqlstate_is_53400() {
+        // `enqueue_result` raises ERRCODE_CONFIGURATION_LIMIT_EXCEEDED for the
+        // overload cases; PostgreSQL encodes SQLSTATE 53400 as 0x40C5 == 16581.
+        assert_eq!(
+            pgrx::PgSqlErrorCode::ERRCODE_CONFIGURATION_LIMIT_EXCEEDED as i32,
+            16581
+        );
     }
 }

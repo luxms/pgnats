@@ -110,9 +110,13 @@ impl WorkerMailbox {
                 self.reset();
                 DeliveryOutcome::Detached
             }
-            Err(_) => {
+            Err(err) => {
                 // An unexpected send error is not safely retryable (the queue's
-                // internal partial state is unknown); drop the frame and state.
+                // internal partial state is unknown); log it and drop the frame
+                // and partial state.
+                crate::warn!(
+                    "shm_mq send failed; dropping control frame: {err}"
+                );
                 self.reset();
                 DeliveryOutcome::Detached
             }
