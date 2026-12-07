@@ -102,17 +102,19 @@ impl<const N: usize> LauncherScratch<N> {
     /// Decode and dispatch every pending span.
     ///
     /// A `Defer(db_oid)` keeps the current span (and, to preserve order, every
-    /// later span for that same worker) buffered for the next cycle, while
-    /// spans for other workers continue to be dispatched — so one full worker
-    /// mailbox does not head-of-line block other databases. A `Failed` error is
-    /// logged and the span is consumed (an explicit, non-silent drop).
+    /// later *delivery* span for that same worker) buffered for the next cycle,
+    /// while spans for other workers continue to be dispatched — so one full
+    /// worker mailbox does not head-of-line block other databases. Lifecycle
+    /// messages (`DbExtensionStatus`/`SubscriberExit`/`ForeignServerDropped`)
+    /// are always dispatched, even for a deferred worker, so a pending worker
+    /// can still register. A `Failed` error is logged and the span is consumed.
     #[allow(clippy::indexing_slicing)]
     fn dispatch<F>(&mut self, mut dispatch_fn: F)
     where
         F: FnMut(LauncherMessage) -> Result<(), DispatchError>,
     {
         let mut keep = vec![false; self.spans.len()];
-        let mut blocked: Option<u32> = None;
+        let mut blocked: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
         for (i, span) in self.spans.iter().enumerate() {
             let raw = &self.bytes[span.start as usize..span.start as usize + span.len as usize];
@@ -127,9 +129,10 @@ impl<const N: usize> LauncherScratch<N> {
 
             let db = msg.db_oid();
 
-            if blocked == Some(db) {
-                // A prior span for this worker was deferred; keep this one too,
-                // in order, and keep serving other workers.
+            // Skip (keep) a delivery control for a worker that was already
+            // deferred this pass, preserving order. Lifecycle messages must
+            // still run so a deferred (pending) worker can register.
+            if !msg.is_lifecycle() && blocked.contains(&db) {
                 keep[i] = true;
                 continue;
             }
@@ -138,7 +141,7 @@ impl<const N: usize> LauncherScratch<N> {
                 Ok(()) => {}
                 Err(DispatchError::Defer(db_oid)) => {
                     keep[i] = true;
-                    blocked = Some(db_oid);
+                    blocked.insert(db_oid);
                 }
                 Err(DispatchError::Failed(err)) => {
                     warn!("Failed to dispatch launcher message: {}", err);
@@ -150,28 +153,36 @@ impl<const N: usize> LauncherScratch<N> {
         self.compact_keep(&keep);
     }
 
-    /// Rebuild the byte arena and span list, retaining only the kept spans in
-    /// their original order (supporting non-prefix consumption).
+    /// Compact the byte arena and span list in place, retaining only the kept
+    /// spans in their original order (supporting non-prefix consumption).
+    ///
+    /// This never shrinks the span `Vec`'s capacity, so the next
+    /// [`LauncherScratch::drain_into`] (which runs under `LAUNCHER_MESSAGE_BUS`)
+    /// does not reallocate.
     #[allow(clippy::indexing_slicing)]
     fn compact_keep(&mut self, keep: &[bool]) {
-        let old_spans = std::mem::take(&mut self.spans);
+        let mut write = 0usize;
         let mut new_used = 0usize;
-        let mut new_spans = Vec::with_capacity(old_spans.len());
+        let len = self.spans.len();
 
-        for (i, span) in old_spans.iter().enumerate() {
-            if keep.get(i).copied().unwrap_or(false) {
-                let start = span.start as usize;
-                let len = span.len as usize;
-                self.bytes.copy_within(start..start + len, new_used);
-                new_spans.push(ScratchSpan {
-                    start: new_used as u32,
-                    len: span.len,
-                });
-                new_used += len;
+        for i in 0..len {
+            if !keep.get(i).copied().unwrap_or(false) {
+                continue;
             }
+
+            let span = self.spans[i];
+            let start = span.start as usize;
+            let span_len = span.len as usize;
+            self.bytes.copy_within(start..start + span_len, new_used);
+            self.spans[write] = ScratchSpan {
+                start: new_used as u32,
+                len: span.len,
+            };
+            new_used += span_len;
+            write += 1;
         }
 
-        self.spans = new_spans;
+        self.spans.truncate(write);
         self.used = new_used;
     }
 }
@@ -259,8 +270,9 @@ pub fn process_launcher_bus<const N: usize>(
 pub enum EnqueueError {
     /// The launcher message bus is full (overload). Maps to SQLSTATE 53400.
     Full,
-    /// The deadline elapsed while the bus was full; retained as an alias of the
-    /// overload case and also maps to SQLSTATE 53400.
+    /// Deprecated alias of [`EnqueueError::Full`]: `retry_loop` only returns
+    /// `Full`, so this variant is never constructed. Kept for API compatibility
+    /// and also mapped to SQLSTATE 53400 in `enqueue_result`.
     Timeout,
     /// Reserved for completeness; interrupts unwind via `check_for_interrupts`
     /// rather than being returned.
@@ -495,5 +507,115 @@ mod tests {
             pgrx::PgSqlErrorCode::ERRCODE_CONFIGURATION_LIMIT_EXCEEDED as i32,
             16581
         );
+    }
+
+    #[test]
+    fn test_compact_keep_preserves_span_capacity() {
+        const CAP: usize = 1024;
+        let max_spans = CAP / crate::bgw::ring_queue::HEADER_SIZE;
+
+        let mut queue = RingQueue::<CAP>::default();
+        let mut scratch = LauncherScratch::<CAP>::new();
+        assert_eq!(scratch.spans.capacity(), max_spans);
+
+        // Drain three messages, then defer db 2 (kept) and consume db 1 — a
+        // non-prefix compaction that must not shrink the span capacity.
+        for db in [1u32, 2, 1] {
+            let msg = LauncherMessage::Subscribe {
+                db_oid: db,
+                subject: "s".into(),
+                fn_name: "f".into(),
+            };
+            queue.try_send(&postcard::to_stdvec(&msg).unwrap()).unwrap();
+        }
+        assert!(!scratch.drain_into(&mut queue));
+        assert_eq!(scratch.spans.len(), 3);
+
+        scratch.dispatch(|msg| {
+            if msg.db_oid() == 2 {
+                Err(DispatchError::Defer(2))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(scratch.spans.len(), 1);
+        assert_eq!(
+            scratch.spans.capacity(),
+            max_spans,
+            "compact_keep must not shrink the span capacity"
+        );
+
+        // Refill the ring and drain again: pushing must not reallocate.
+        let mut sent = 0usize;
+        for i in 0.. {
+            let msg = LauncherMessage::Subscribe {
+                db_oid: 1,
+                subject: format!("s{i}"),
+                fn_name: "f".into(),
+            };
+            if queue
+                .try_send(&postcard::to_stdvec(&msg).unwrap())
+                .is_err()
+            {
+                break;
+            }
+            sent += 1;
+        }
+        assert!(sent > 0);
+        assert!(!scratch.drain_into(&mut queue));
+        assert_eq!(
+            scratch.spans.capacity(),
+            max_spans,
+            "drain must not reallocate under the lock"
+        );
+    }
+
+    #[test]
+    fn test_dispatch_always_processes_lifecycle_after_defer() {
+        use crate::bgw::launcher::message::ExtensionStatus;
+
+        const CAP: usize = 1024;
+        let mut queue = RingQueue::<CAP>::default();
+        let subscribe = LauncherMessage::Subscribe {
+            db_oid: 1,
+            subject: "s".into(),
+            fn_name: "f".into(),
+        };
+        let exist = LauncherMessage::DbExtensionStatus {
+            db_oid: 1,
+            status: ExtensionStatus::Exist,
+        };
+        queue.try_send(&postcard::to_stdvec(&subscribe).unwrap()).unwrap();
+        queue.try_send(&postcard::to_stdvec(&exist).unwrap()).unwrap();
+
+        let mut scratch = LauncherScratch::<CAP>::new();
+        assert!(!scratch.drain_into(&mut queue));
+        assert_eq!(scratch.spans.len(), 2);
+
+        // First pass: Subscribe defers (worker still starting); the lifecycle
+        // Exist message must still be dispatched so the worker can register.
+        let mut events = Vec::new();
+        scratch.dispatch(|msg| match &msg {
+            LauncherMessage::Subscribe { .. } => {
+                events.push("subscribe");
+                Err(DispatchError::Defer(1))
+            }
+            LauncherMessage::DbExtensionStatus { .. } => {
+                events.push("exist");
+                Ok(())
+            }
+            _ => Ok(()),
+        });
+        assert_eq!(events, vec!["subscribe", "exist"]);
+        assert_eq!(scratch.spans.len(), 1, "Subscribe must remain deferred");
+
+        // Second pass: worker registered; the deferred subscribe is delivered.
+        scratch.dispatch(|msg| {
+            events.push("subscribe");
+            let _ = msg;
+            Ok(())
+        });
+        assert_eq!(events, vec!["subscribe", "exist", "subscribe"]);
+        assert_eq!(scratch.spans.len(), 0);
     }
 }

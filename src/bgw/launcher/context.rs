@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use pgrx::pg_sys as sys;
 
@@ -37,6 +37,10 @@ pub struct LauncherContext {
     pending_workers: HashMap<u32, WorkerEntry<RunningState>>,
     workers: HashMap<u32, WorkerEntry<RunningState>>,
     terminated_workers: HashMap<u32, WorkerEntry<TerminatedState>>,
+    /// Control messages queued for a worker that does not exist yet (or is still
+    /// starting). Flushed into the worker's mailbox when it registers. Ordered
+    /// per database and bounded by `MAX_MAILBOX_MESSAGES_PER_WORKER`.
+    pending_controls: HashMap<u32, VecDeque<(SubscriberMessage, ControlKind)>>,
     counter: usize,
     seq: u64,
 }
@@ -51,16 +55,21 @@ impl LauncherContext {
     pub fn register_worker(&mut self, db_oid: u32) {
         if let Some(worker) = self.pending_workers.remove(&db_oid) {
             let _ = self.workers.insert(db_oid, worker);
+            // Deliver any controls queued while the worker was starting.
+            self.flush_pending_controls(db_oid);
         }
     }
 
     /// Deliver queued control messages to workers, nonblocking and fairly.
     ///
-    /// Bounded round-robin: every worker gets at most one send per round, for a
-    /// fixed number of rounds. A worker whose transport queue is full
-    /// (`WouldBlock`) keeps its frame pending and is skipped; others are still
-    /// served. A detached worker has its mailbox dropped and is shut down.
+    /// First flushes any per-database pending controls into the mailboxes, then
+    /// runs a bounded round-robin delivery: every worker gets at most one send
+    /// per round, for a fixed number of rounds. A worker whose transport queue
+    /// is full (`WouldBlock`) keeps its frame pending and is skipped; others are
+    /// still served. A detached worker has its mailbox dropped and is shut down.
     pub fn flush_mailboxes(&mut self) {
+        self.flush_pending_controls_all();
+
         // Fairness bound: at most this many rounds per flush (the flush runs
         // every launcher loop iteration, ~1s).
         const MAX_ROUNDS: usize = 8;
@@ -99,7 +108,7 @@ impl LauncherContext {
         }
     }
 
-    /// Route a single decoded launcher message. Returns `Err(Overload)` when a
+    /// Route a single decoded launcher message. Returns `Err(Defer)` when a
     /// mailbox budget is exhausted so the caller can back off.
     pub fn dispatch_message(
         &mut self,
@@ -160,11 +169,7 @@ impl LauncherContext {
                 subject,
                 fn_name,
             } => {
-                self.enqueue_control(
-                    db_oid,
-                    SubscriberMessage::Subscribe { subject, fn_name },
-                    ControlKind::Subscribe,
-                )?;
+                self.handle_subscribe_message(db_oid, subject, fn_name, entry_point)?;
                 debug!(
                     context = "LAUNCHER",
                     "Registered subscription: db_oid={}", db_oid
@@ -175,11 +180,7 @@ impl LauncherContext {
                 subject,
                 fn_name,
             } => {
-                self.enqueue_control(
-                    db_oid,
-                    SubscriberMessage::Unsubscribe { subject, fn_name },
-                    ControlKind::Unsubscribe,
-                )?;
+                self.handle_unsubscribe_message(db_oid, subject, fn_name, entry_point)?;
                 debug!(
                     context = "LAUNCHER",
                     "Removed subscription: db_oid={}", db_oid
@@ -254,11 +255,13 @@ impl LauncherContext {
         db_oid: u32,
         subject: String,
         fn_name: String,
+        entry_point: &str,
     ) -> Result<(), DispatchError> {
-        self.enqueue_control(
+        self.enqueue_control_or_start(
             db_oid,
             SubscriberMessage::Subscribe { subject, fn_name },
             ControlKind::Subscribe,
+            entry_point,
         )
     }
 
@@ -267,11 +270,13 @@ impl LauncherContext {
         db_oid: u32,
         subject: String,
         fn_name: String,
+        entry_point: &str,
     ) -> Result<(), DispatchError> {
-        self.enqueue_control(
+        self.enqueue_control_or_start(
             db_oid,
             SubscriberMessage::Unsubscribe { subject, fn_name },
             ControlKind::Unsubscribe,
+            entry_point,
         )
     }
 
@@ -312,6 +317,9 @@ impl LauncherContext {
     }
 
     pub fn shutdown_worker(&mut self, db_oid: u32) {
+        // Drop any controls queued for a worker that is going away.
+        self.pending_controls.remove(&db_oid);
+
         let Some(entry) = self
             .workers
             .remove(&db_oid)
@@ -324,6 +332,8 @@ impl LauncherContext {
     }
 
     pub fn shutdown_all_workers(&mut self) {
+        self.pending_controls.clear();
+
         for (_, v) in std::mem::take(&mut self.workers) {
             self.shutdown_worker_entry(v);
         }
@@ -342,13 +352,55 @@ impl LauncherContext {
         self.workers.get(&db_oid)
     }
 
+    /// Enqueue a control message, starting a worker for the target database if
+    /// none exists (the worker installs the subscription once it registers).
+    ///
+    /// - running worker → enqueue to its mailbox (or `Defer` if full);
+    /// - worker still starting → queue in `pending_controls` (in order);
+    /// - no worker → start one, then queue in `pending_controls`.
+    ///
+    /// Only `start_subscribe_worker` failure is terminal (`Failed`).
+    fn enqueue_control_or_start(
+        &mut self,
+        db_oid: u32,
+        msg: SubscriberMessage,
+        kind: ControlKind,
+        entry_point: &str,
+    ) -> Result<(), DispatchError> {
+        if self.workers.contains_key(&db_oid) {
+            return self.enqueue_control(db_oid, msg, kind);
+        }
+
+        if self.pending_workers.contains_key(&db_oid) {
+            return self.queue_pending_control(db_oid, msg, kind);
+        }
+
+        // No worker: start one, then queue the control for delivery once it
+        // registers. A normal restart therefore installs the subscription.
+        self.start_subscribe_worker(db_oid, entry_point)
+            .map_err(DispatchError::Failed)?;
+        self.queue_pending_control(db_oid, msg, kind)
+    }
+
+    /// Queue a control message for a worker that is not yet running. Bounded by
+    /// the same per-worker message cap as the mailbox; on overflow the message
+    /// is deferred (backpressure), never dropped.
+    fn queue_pending_control(
+        &mut self,
+        db_oid: u32,
+        msg: SubscriberMessage,
+        kind: ControlKind,
+    ) -> Result<(), DispatchError> {
+        let queue = self.pending_controls.entry(db_oid).or_default();
+        if queue.len() >= MAX_MAILBOX_MESSAGES_PER_WORKER {
+            return Err(DispatchError::Defer(db_oid));
+        }
+        queue.push_back((msg, kind));
+        Ok(())
+    }
+
     /// Enqueue a serialized control message for a running worker, enforcing the
     /// per-worker and global byte budgets.
-    ///
-    /// - mailbox full → `Defer(db_oid)` (retry next cycle, in order);
-    /// - worker still starting → `Defer(db_oid)`;
-    /// - no worker at all / oversized payload / serialization failure →
-    ///   `Failed` (an explicit, logged failure — never a silent drop).
     fn enqueue_control(
         &mut self,
         db_oid: u32,
@@ -366,35 +418,107 @@ impl LauncherContext {
             )));
         }
 
-        // Sum the global budget before taking a mutable borrow of the target
-        // worker entry.
+        self.enqueue_payload(db_oid, payload, kind)
+    }
+
+    /// Push a serialized payload into a running worker's mailbox, enforcing the
+    /// per-worker and global byte budgets.
+    fn enqueue_payload(
+        &mut self,
+        db_oid: u32,
+        payload: Vec<u8>,
+        kind: ControlKind,
+    ) -> Result<(), DispatchError> {
         let global_bytes: usize = self.workers.values().map(|e| e.mailbox.byte_len()).sum();
 
-        if let Some(entry) = self.workers.get_mut(&db_oid) {
-            let over_budget = entry.mailbox.byte_len().saturating_add(payload.len())
-                > MAX_MAILBOX_BYTES_PER_WORKER
-                || global_bytes.saturating_add(payload.len()) > MAX_MAILBOX_BYTES_GLOBAL
-                || entry.mailbox.len() >= MAX_MAILBOX_MESSAGES_PER_WORKER;
+        let Some(entry) = self.workers.get_mut(&db_oid) else {
+            return Err(DispatchError::Failed(anyhow::anyhow!(
+                "no background worker for database {db_oid}"
+            )));
+        };
 
-            if over_budget {
-                return Err(DispatchError::Defer(db_oid));
-            }
+        let over_budget = entry.mailbox.byte_len().saturating_add(payload.len())
+            > MAX_MAILBOX_BYTES_PER_WORKER
+            || global_bytes.saturating_add(payload.len()) > MAX_MAILBOX_BYTES_GLOBAL
+            || entry.mailbox.len() >= MAX_MAILBOX_MESSAGES_PER_WORKER;
 
-            let seq = self.seq;
-            self.seq = self.seq.saturating_add(1);
-            entry.mailbox.push(payload, kind, seq);
-
-            return Ok(());
-        }
-
-        // No running worker for this database.
-        if self.pending_workers.contains_key(&db_oid) {
-            // The worker is still starting; defer until it registers.
+        if over_budget {
             return Err(DispatchError::Defer(db_oid));
         }
 
-        Err(DispatchError::Failed(anyhow::anyhow!(
-            "no background worker for database {db_oid}; subscription not installed"
-        )))
+        let seq = self.seq;
+        self.seq = self.seq.saturating_add(1);
+        entry.mailbox.push(payload, kind, seq);
+
+        Ok(())
+    }
+
+    /// Flush the pending controls of every registered worker into its mailbox.
+    fn flush_pending_controls_all(&mut self) {
+        let oids: Vec<u32> = self.pending_controls.keys().copied().collect();
+        for oid in oids {
+            if self.workers.contains_key(&oid) {
+                self.flush_pending_controls(oid);
+            }
+        }
+    }
+
+    /// Flush one worker's pending controls into its mailbox, in order. Stops
+    /// (leaving the rest queued) when the mailbox budget is exhausted, so no
+    /// control is ever dropped; a failed serialization/oversized message is
+    /// logged and discarded explicitly.
+    fn flush_pending_controls(&mut self, db_oid: u32) {
+        let Some(mut queue) = self.pending_controls.remove(&db_oid) else {
+            return;
+        };
+
+        loop {
+            // Serialize the head (owned) so the borrow ends before mutation.
+            let head = queue
+                .front()
+                .map(|(msg, kind)| (*kind, postcard::to_stdvec(msg)));
+            let Some((kind, payload)) = head else {
+                break;
+            };
+
+            let payload = match payload {
+                Ok(payload) => payload,
+                Err(err) => {
+                    warn!(
+                        context = "LAUNCHER",
+                        "Failed to serialize pending control for database {db_oid}: {err}"
+                    );
+                    queue.pop_front();
+                    continue;
+                }
+            };
+
+            if payload.len() > MAX_MAILBOX_BYTES_PER_WORKER {
+                warn!(
+                    context = "LAUNCHER",
+                    "Pending control for database {db_oid} exceeds mailbox budget; dropped"
+                );
+                queue.pop_front();
+                continue;
+            }
+
+            match self.enqueue_payload(db_oid, payload, kind) {
+                Ok(()) => {
+                    queue.pop_front();
+                }
+                Err(DispatchError::Defer(_)) => break,
+                Err(DispatchError::Failed(err)) => {
+                    warn!(
+                        context = "LAUNCHER",
+                        "Failed to deliver pending control for database {db_oid}: {err}"
+                    );
+                    queue.pop_front();
+                }
+            }
+        }
+
+        if !queue.is_empty() {
+            self.pending_controls.insert(db_oid, queue);
+        }
     }
 }

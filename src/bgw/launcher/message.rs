@@ -58,4 +58,16 @@ impl LauncherMessage {
             LauncherMessage::ChangeStatus { db_oid, .. } => *db_oid,
         }
     }
+
+    /// Whether this message drives worker registration/shutdown (and so is
+    /// always dispatched) rather than a delivery control (which is subject to
+    /// per-worker backpressure and may be deferred).
+    pub fn is_lifecycle(&self) -> bool {
+        matches!(
+            self,
+            LauncherMessage::DbExtensionStatus { .. }
+                | LauncherMessage::SubscriberExit { .. }
+                | LauncherMessage::ForeignServerDropped { .. }
+        )
+    }
 }
