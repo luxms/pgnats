@@ -51,9 +51,10 @@ docker run --rm \
 1. `cargo pgrx install --pg-config /usr/lib/postgresql/$PGVER/bin/pg_config \
    --no-default-features --features "pg$PGVER,kv,object_store,sub" --cargo=--locked`
 2. boots a local `nats-server` (v2.11.4) on 127.0.0.1:4222;
-3. runs each `tests/t*.sh` in a **fresh disposable cluster** (initdb +
-   `shared_preload_libraries='pgnats'` + `max_worker_processes=32`), with an
-   outer `timeout` so a hung harness fails loudly rather than silently.
+3. runs each test in the default set (in-pilot: `t01..t06`, `t09`) in a
+   **fresh disposable cluster** (initdb + `shared_preload_libraries='pgnats'` +
+   `max_worker_processes=32`), with an outer `timeout` so a hung harness fails
+   loudly rather than silently.
 
 Env knobs: `PGVER` (15|17), `SKIP_INSTALL`, `TESTS` (glob),
 `WATCHDOG_SECS`, `PER_TEST_TIMEOUT`, `SUBJECT_LEN`, `FLOOD`, `DEADLINE`.
@@ -83,21 +84,33 @@ Env knobs: `PGVER` (15|17), `SKIP_INSTALL`, `TESTS` (glob),
 
 ## Expected results
 
-| test | pre-fix v2.1.0 | fix/launcher branch |
+The pilot `fix/launcher` branch implements Phases 1–3 (bus-lock scope, partial
+send, per-worker mailbox, enqueue/overload, queue sizing). Phases 4 (callback/
+control buffering) and 5 (request-timeout clamp) are **not** in this pilot.
+
+| test | pre-fix v2.1.0 | fix/launcher (pilot) |
 |---|---|---|
 | t01 permanent PoC | **HANG** (deadlock reproduced) | PASS / BOUNDED_ERROR |
 | t02 slow callback + concurrent subscribe | **HANG** (transient stall) | PASS |
 | t03 unrelated DB dispatched | **HANG** (cluster-wide stall) | PASS (control dispatched) |
-| t04 saturation → SQLSTATE 53400 | **HANG** (enqueue blocks on bus lock) | PASS (admitted / 53400, no hang) |
+| t04 saturation → SQLSTATE 53400 | **HANG** (enqueue blocks on bus lock) | PASS (≥1 SQLSTATE 53400, no hang) |
 | t05 oversized control message | PASS (slow stream; regression guard) | PASS |
 | t06 worker kill + reconnect | recorded empirically | PASS |
-| t07 callback flood | **HANG** (control starved) | PASS |
-| t08 request timeout | BOUNDED_ERROR (huge timeout) | PASS / BOUNDED_ERROR |
 | t09 missing-worker subscribe | **FAIL** (silently lost) | PASS (error or restart) |
+| t07 callback flood | **HANG** (control starved) | **Phase 4 — not in this pilot** (still HANG) |
+| t08 request timeout | **HANG** (unbounded wait) | **Phase 5 — not in this pilot** (still HANG) |
 | queue_interface_tests (Rust) | not compiled (feature off) | PASS (after merge) |
 
 `run.sh` asserts the *fixed* behavior and exits non-zero on any HANG/FAIL, so it
 doubles as a regression gate on the fixed branch and a reproducer on pre-fix.
+
+The **default `TESTS` is the in-pilot set** (`t01..t06`, `t09`); the
+out-of-pilot Phase 4/5 tests (`t07`, `t08`) are not run by default. Run them
+explicitly once those phases land:
+
+```bash
+-e TESTS='/work/pgnats/tests/deadlock/tests/t*.sh'
+```
 
 ## Partial-send semantics (corrected)
 
@@ -117,16 +130,18 @@ See `VALIDATION.md` for exact commands and observed output.
 
 ## What to re-run after the fix/launcher branch is merged
 
-1. Point `run.sh` at the merged worktree and confirm **all tests PASS** (no
-   HANG/FAIL) on PG17 and PG15.
+1. Point `run.sh` at the merged worktree and confirm the **in-pilot set**
+   (`t01..t06`, `t09`) all PASS on PG17 and PG15.
 2. Run the Rust queue-interface units:
    ```bash
    cargo pgrx test pg17 --no-default-features --features pg17,kv,object_store,sub,launcher-fix
    ```
-3. t04 requires the launcher branch's `EnqueueError::Full` → SQLSTATE 53400;
-   on pre-fix it only reproduces the hang. t03/t09 require the head-of-line /
-   no-silent-loss amendments. t05 is a regression guard that may already PASS
-   pre-fix.
-4. If the launcher branch renamed `RingError` or moved `dsm_queue_size`, adjust
+3. t04 requires the launcher branch's `EnqueueError::Full` → SQLSTATE 53400 and
+   must observe at least one 53400 with no hang; on pre-fix it only reproduces
+   the hang. t03/t09 require the head-of-line / no-silent-loss amendments. t05
+   is a regression guard that may already PASS pre-fix.
+4. Once Phases 4/5 land, re-run `t07`/`t08` explicitly
+   (`TESTS='/work/pgnats/tests/deadlock/tests/t*.sh'`).
+5. If the launcher branch renamed `RingError` or moved `dsm_queue_size`, adjust
    `queue_interface_tests.rs` (it deliberately only depends on the method name
    and return shape, not the error type).
