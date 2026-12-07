@@ -48,37 +48,22 @@ pub fn shm_mq_queue_size(requested: usize) -> anyhow::Result<usize> {
     Ok(aligned.max(minimum))
 }
 
-/// The size of the `shm_mq` header (`MAXALIGN(offsetof(shm_mq, mq_ring))`).
-///
-/// pgrx binds `shm_mq` as an opaque type (`size_of::<shm_mq>() == 0`), so the
-/// header cannot be measured with `size_of`; it is recovered from
-/// `shm_mq_minimum_size`, which equals `header + MAXIMUM_ALIGNOF`.
-fn shm_mq_header_size() -> usize {
-    // SAFETY: `shm_mq_minimum_size` is a backend global initialized before
-    // extension code runs and immutable thereafter.
-    let minimum = unsafe { pgrx::pg_sys::shm_mq_minimum_size };
-    let align = pgrx::pg_sys::MAXIMUM_ALIGNOF as usize;
-    minimum.saturating_sub(align)
-}
-
 /// The DSM segment size needed to host a `shm_mq` sized by
 /// [`shm_mq_queue_size`], using checked arithmetic and a hard cap.
 ///
 /// `shm_mq_queue_size` is the total `shm_mq` size and already includes its
-/// header (it is at least `shm_mq_minimum_size`). The segment additionally
-/// covers the `shm_mq` header explicitly (so the requested ring survives
-/// `shm_mq_create`'s internal `MAXALIGN_DOWN`) plus a fixed DSM control-header
-/// margin.
+/// header (it is at least `shm_mq_minimum_size`, which equals
+/// `MAXALIGN(offsetof(shm_mq, mq_ring)) + MAXIMUM_ALIGNOF`). `shm_mq_create`
+/// derives the ring from this total internally, so the DSM allocation only
+/// needs a small margin for its own control header.
 pub fn dsm_queue_size(requested: usize) -> anyhow::Result<usize> {
-    // Conservative margin for DSM control-header overhead; comfortably exceeds
-    // the real `shm_mq` header (~56 bytes on 64-bit).
+    // Conservative margin for DSM control-header overhead.
     const DSM_CONTROL_OVERHEAD: usize = 64;
     // Hard cap to refuse absurd allocations.
     const MAX_DSM_QUEUE_SIZE: usize = 16 << 20;
 
     let total = shm_mq_queue_size(requested)?
-        .checked_add(shm_mq_header_size())
-        .and_then(|v| v.checked_add(DSM_CONTROL_OVERHEAD))
+        .checked_add(DSM_CONTROL_OVERHEAD)
         .ok_or_else(|| anyhow::anyhow!("DSM queue size overflow"))?;
 
     if total > MAX_DSM_QUEUE_SIZE {
