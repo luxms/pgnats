@@ -122,9 +122,11 @@ Final `SELECT nats_subscribe('perm.end', ...)` under `timeout 10` → exit 124.
   (the test stops at the first 53400); it cannot pass vacuously on
   `admitted > 0`. Its runtime is bounded by `DEADLINE` (default 30s), which
   must exceed the launcher-branch enqueue deadline.
-- t07 (callback flood → control starvation) is Phase 4 and t08 (request-timeout
-  clamp) is Phase 5; neither is in the pilot `fix/launcher` branch, so both
-  remain HANG there and are excluded from the default test set.
+- t07 (callback flood → control starvation) and t08 (request-timeout clamp) are
+  now in the default set: both PASS on the completed Phase 4/5 branch. Pre-fix
+  they still fail — t07 HANGs (control starved); t08's negative-timeout branch
+  HANGs and is reported FAIL because the pre-fix `SET pgnats.request_timeout_max_ms`
+  errors before the huge-timeout request is issued.
 - The Rust queue-interface units (`src/pg_tests/queue_interface_tests.rs`) do
   not compile on v2.1.0 (the `try_recv_into`/`dsm_queue_size` symbols are
   absent); they are gated behind the `launcher-fix` feature.
@@ -144,3 +146,51 @@ t06_worker_kill_reconnect PASS worker kill + config-change recovery: launcher re
 t09_missing_worker_subscribe PASS launcher restarted the worker and installed the subscription
 ALL TESTS PASS
 ```
+
+## Full suite with Phase 4/5 (final branch)
+
+Verified at `53a3d37` (Phase 4/5 merged + default suite) and re-run at the
+final HEAD, whose only delta is documentation/comments (the channel-lane
+comment and this file), so the compiled behavior is identical. Fresh private
+`CARGO_TARGET_DIR` (`/home/ddorofeev/pgnats-build/target-full`), default
+`TESTS` (full `t00..t09`), build-identity guard active.
+
+### PG17
+
+```
+t00_build_identity PASS installed short_commit matches source (53a3d37)
+t01_poc_deadlock PASS final subscribe completed within 10s
+t02_slow_callback_concurrent_subscribe PASS concurrent subscribe returned within 5s while callback still blocked
+t03_unrelated_work_progress PASS unrelated database's subscribe was dispatched (installed) within 8s
+t04_queue_saturation PASS no hang; observed 1 overload(s) with SQLSTATE 53400 (admitted=56)
+t05_partial_send PASS long-subject control delivered byte-identically and in order
+t06_worker_kill_reconnect PASS worker kill + config-change recovery: launcher released the lock, worker restarted, callbacks flow
+t07_callback_flood PASS control installed within 15s under 2000-callback flood; RSS growth 9128 kB <= 16384 kB
+t08_request_timeout PASS huge/negative/zero timeouts all bounded within 10s
+t09_missing_worker_subscribe PASS launcher restarted the worker and installed the subscription
+ALL TESTS PASS
+```
+
+### PG15
+
+```
+t00_build_identity PASS installed short_commit matches source (53a3d37)
+t01_poc_deadlock PASS final subscribe completed within 10s
+t02_slow_callback_concurrent_subscribe PASS concurrent subscribe returned within 5s while callback still blocked
+t03_unrelated_work_progress PASS unrelated database's subscribe was dispatched (installed) within 8s
+t04_queue_saturation PASS no hang; observed 1 overload(s) with SQLSTATE 53400 (admitted=56)
+t05_partial_send PASS long-subject control delivered byte-identically and in order
+t06_worker_kill_reconnect PASS worker kill + config-change recovery: launcher released the lock, worker restarted, callbacks flow
+t07_callback_flood PASS control installed within 15s under 2000-callback flood; RSS growth 8612 kB <= 16384 kB
+t08_request_timeout PASS huge/negative/zero timeouts all bounded within 10s
+t09_missing_worker_subscribe PASS launcher restarted the worker and installed the subscription
+ALL TESTS PASS
+```
+
+Phase 4 (`c8bf622`, findings C/J): bounded callback lane
+(`sync_channel(256)`, Core-NATS at-most-once with a drop counter), reliable
+control lane served first, control-first worker loop with bounded callback
+batches, and nonblocking reentrant subscribe/unsubscribe on the worker main
+thread. Phase 5 (`c3c1084`, finding D): `pgnats.request_timeout_max_ms`
+(default 60000 ms, `SUSET`), reject `<= 0` / clamp `> cap`, and
+`tokio::time::timeout` around the reply wait.

@@ -161,8 +161,12 @@ impl WorkerChannels {
 
     /// Enqueue a control message. Reliable and nonblocking.
     pub fn send_control(&self, msg: InternalWorkerMessage) {
-        // Unbounded lane; the upstream launcher mailbox already bounds the
-        // control rate, so `send` never blocks in practice.
+        // Unbounded lane: `send` never blocks, and the lane is drained in full
+        // every outer worker iteration. Its inputs are finite — the launcher's
+        // shm_mq (bounded by the per-worker mailbox), one Subscribe per catalog
+        // row in restore_state, and one UnsubscribeSubject on a subscribe
+        // failure — so it cannot grow without bound. A hard capacity would make
+        // control delivery fallible; reliability is why this lane is unbounded.
         let _ = self.control.send(msg);
     }
 
