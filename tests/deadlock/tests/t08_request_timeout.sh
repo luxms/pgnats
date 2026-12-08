@@ -32,18 +32,35 @@ psql_run -c "SELECT nats_subscribe('req.sub', 'pg_catalog.md5(bytea)'::regproced
 wait_for_subscription 'req.sub' 15 \
     || { dump_wait_events; finish FAIL "request subscriber never installed"; }
 
-# Best-effort clamp so the fixed branch returns fast (GUC absent pre-fix).
-psql_run -c "DO \$\$ BEGIN PERFORM set_config('pgnats.request_timeout_max_ms', '1000', false); EXCEPTION WHEN undefined_object THEN NULL; END \$\$;" >/dev/null 2>&1 || true
-
-# i32::MAX milliseconds ≈ 24.8 days.
+# i32::MAX milliseconds ≈ 24.8 days. Lower the cap in the *same session* as the
+# request so the fixed branch returns fast (the GUC is per-session). Pre-fix the
+# GUC does not exist: the SET creates a no-op placeholder and the request blocks
+# for the full (huge) timeout — the watchdog reports HANG.
 rc="$(psql_watch "$DEADLINE" postgres \
-    "SELECT nats_request_text('req.sub', 'ping', 2147483647);")"
+    "SET pgnats.request_timeout_max_ms = 1000; SELECT nats_request_text('req.sub', 'ping', 2147483647);")"
 rc="${rc##*$'\n'}"
 
 if [ "$rc" = "124" ]; then
     finish HANG "huge-timeout request blocked past ${DEADLINE}s (unbounded wait reproduced)"
-elif [ "$rc" = "0" ]; then
-    finish PASS "huge-timeout request returned within ${DEADLINE}s"
-else
-    finish BOUNDED_ERROR "huge-timeout request returned a bounded error (rc=$rc) within ${DEADLINE}s"
 fi
+# Bounded within the deadline: the clamp applied and the request returned (a
+# bounded error). The suite only counts PASS/SKIP as green, so fall through and
+# also exercise the negative/zero rejections before reporting PASS.
+log "huge-timeout request bounded within ${DEADLINE}s (rc=$rc) — clamp applied"
+
+# Negative and zero timeouts must be rejected quickly (a bounded error), never
+# hang and never silently succeed.
+for t in 0 -1; do
+    rc="$(psql_watch "$DEADLINE" postgres \
+        "SELECT nats_request_text('req.sub', 'ping', $t);")"
+    rc="${rc##*$'\n'}"
+    if [ "$rc" = "124" ]; then
+        finish FAIL "timeout=$t request blocked past ${DEADLINE}s (not rejected)"
+    fi
+    if [ "$rc" = "0" ]; then
+        finish FAIL "timeout=$t request unexpectedly returned a reply"
+    fi
+    log "timeout=$t rejected with rc=$rc (bounded)"
+done
+
+finish PASS "huge/negative/zero timeouts all bounded within ${DEADLINE}s"

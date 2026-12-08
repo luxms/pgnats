@@ -70,28 +70,33 @@ impl NatsClient {
         Ok(())
     }
 
+    /// Send a request to `subject` and await a single reply, bounded by `timeout`.
+    ///
+    /// The deadline is authoritative: `send_request` is wrapped in
+    /// [`tokio::time::timeout`], so a responder that never replies cannot block
+    /// the backend beyond `timeout` (which the caller derives from
+    /// `pgnats.request_timeout_max_ms`). On expiry a clear error is returned.
     pub async fn request(
         &mut self,
         subject: impl ToString,
         message: impl ToBytes,
-        timeout: Option<u64>,
+        timeout: Duration,
     ) -> anyhow::Result<Vec<u8>> {
         let subject = subject.to_string();
         let message: Vec<u8> = message.to_bytes()?;
 
         let request = Request::new().payload(message.into());
 
-        let request = if let Some(timeout) = timeout {
-            request.timeout(Some(Duration::from_millis(timeout)))
-        } else {
-            request
-        };
-
-        let result = self
-            .get_connection()
-            .await?
-            .send_request(subject, request)
-            .await?;
+        let result = tokio::time::timeout(
+            timeout,
+            self.get_connection()
+                .await?
+                .send_request(subject.clone(), request),
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!("nats_request timed out for subject '{subject}' after {timeout:?} without a reply")
+        })??;
 
         Ok(result.payload.to_vec())
     }
