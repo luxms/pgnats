@@ -31,6 +31,34 @@ CREATE SERVER nats_fdw_server FOREIGN DATA WRAPPER pgnats_fdw OPTIONS (
 );
 ```
 
+## Request timeout cap
+
+The `nats_request_*` functions cap how long they wait for a reply so a request
+cannot block a backend indefinitely. The cap is a superuser-only GUC:
+
+| GUC | Default | Meaning |
+|---|---|---|
+| `pgnats.request_timeout_max_ms` | `60000` | Upper bound, in milliseconds, for every `nats_request_*` call |
+
+```sql
+-- Show the current cap.
+SHOW pgnats.request_timeout_max_ms;
+
+-- Superusers can raise or lower it (session-scoped via set_config).
+SET pgnats.request_timeout_max_ms = 30000;
+```
+
+Only superusers can change this value, so a role granted `USAGE` on the foreign
+server cannot raise its own request-timeout cap. Timeouts are interpreted as
+follows: `<= 0` is rejected, values above the cap are clamped down to it, and a
+`NULL` timeout is bounded by the cap as well.
+
+> [!NOTE]
+> The runtime wait for a reply is not interruptible by `pg_cancel_backend` or
+> `statement_timeout` while it is in progress; a cancel is honored at the edges
+> of the wait (before it starts and after it returns). The cap above is the
+> bound that makes this acceptable.
+
 ## Notification payload example
 
 ```json

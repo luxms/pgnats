@@ -48,6 +48,9 @@ pub mod constants;
 #[doc(hidden)]
 pub mod ctx;
 
+#[doc(hidden)]
+pub mod guc;
+
 /// This module is required by `cargo pgrx test` invocations.
 /// It must be visible at the root of your extension crate.
 #[cfg(test)]

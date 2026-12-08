@@ -106,7 +106,10 @@ impl_nats_request! {
     /// # Arguments
     /// * `subject` - NATS subject to send request to
     /// * `payload` - Binary request data as `Vec<u8>`
-    /// * `timeout` - Optional maximum duration to wait for response in ms
+    /// * `timeout` - Optional maximum duration to wait for response in ms.
+    ///   A value `<= 0` is rejected; a value greater than
+    ///   `pgnats.request_timeout_max_ms` is clamped to that cap; `NULL` is
+    ///   bounded by the cap as well (see `pgnats.request_timeout_max_ms`).
     ///
     /// # Returns
     /// * `Ok(Vec<u8>)` - Binary response data on success
@@ -125,7 +128,10 @@ impl_nats_request! {
     /// # Arguments
     /// * `subject` - NATS subject to send request to
     /// * `payload` - Text request data as `String`
-    /// * `timeout` - Optional maximum duration to wait for response in ms
+    /// * `timeout` - Optional maximum duration to wait for response in ms.
+    ///   A value `<= 0` is rejected; a value greater than
+    ///   `pgnats.request_timeout_max_ms` is clamped to that cap; `NULL` is
+    ///   bounded by the cap as well (see `pgnats.request_timeout_max_ms`).
     ///
     /// # Returns
     /// * `Ok(String)` - Text response on success
@@ -144,7 +150,10 @@ impl_nats_request! {
     /// # Arguments
     /// * `subject` - NATS subject to send request to
     /// * `payload` - JSON request data as `pgrx::Json`
-    /// * `timeout` - Optional maximum duration to wait for response in ms
+    /// * `timeout` - Optional maximum duration to wait for response in ms.
+    ///   A value `<= 0` is rejected; a value greater than
+    ///   `pgnats.request_timeout_max_ms` is clamped to that cap; `NULL` is
+    ///   bounded by the cap as well (see `pgnats.request_timeout_max_ms`).
     ///
     /// # Returns
     /// * `Ok(pgrx::Json)` - JSON response on success
@@ -163,7 +172,10 @@ impl_nats_request! {
     /// # Arguments
     /// * `subject` - NATS subject to send request to
     /// * `payload` - Binary JSON request data as `pgrx::JsonB`
-    /// * `timeout` - Optional maximum duration to wait for response in ms
+    /// * `timeout` - Optional maximum duration to wait for response in ms.
+    ///   A value `<= 0` is rejected; a value greater than
+    ///   `pgnats.request_timeout_max_ms` is clamped to that cap; `NULL` is
+    ///   bounded by the cap as well (see `pgnats.request_timeout_max_ms`).
     ///
     /// # Returns
     /// * `Ok(pgrx::JsonB)` - Binary JSON response on success
