@@ -35,7 +35,7 @@ anyhow = { version = "1.0", default-features = false }
 async-nats = { version = "0.47.0" }
 futures = "0.3.31"
 pastey = "0.2.1"
-pgrx = { git = "https://github.com/luxms/pgrx", tag = "v0.20.1.1", version = "0.20.1", features = [
+pgrx = { git = "https://github.com/luxms/pgrx", tag = "v0.20.1.2", version = "0.20.1", features = [
     "unsafe-postgres",
 ] }
 serde = { version = "1.0.219", features = ["derive"] }
@@ -55,7 +55,7 @@ shadow-rs = { version = "1.0.0", default-features = false }
 warp = { optional = true, version = "0.4.3", default-features = false, features = ["server"] }
 
 [dev-dependencies]
-pgrx-tests = { git = "https://github.com/luxms/pgrx", tag = "v0.20.1.1", version = "0.20.1" }
+pgrx-tests = { git = "https://github.com/luxms/pgrx", tag = "v0.20.1.2", version = "0.20.1" }
 
 [build-dependencies]
 anyhow = { version = "1.0", default-features = false }
