@@ -4,6 +4,8 @@ use crate::ctx::CTX;
 
 #[pg_guard]
 pub extern "C-unwind" fn _PG_init() {
+    crate::guc::init();
+
     #[cfg(all(feature = "sub", not(feature = "pg_test")))]
     crate::bgw::init_background_worker_launcher();
 

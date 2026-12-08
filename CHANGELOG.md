@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-09
+
+### Security
+
+* Fix a permanent deadlock in the subscription API (GHSA-6prf-2g74-m883): the launcher no longer holds `pgnats_launcher_message_bus` across a blocking `shm_mq` send, and delivery is nonblocking and resumable.
+* Bound per-worker mailbox and queue memory; reject overload with SQLSTATE `53400` instead of blocking or silently dropping control messages.
+* Run subscription callbacks through a bounded lane with a separate reliable control lane, so a callback flood cannot starve subscribe/unsubscribe; Core NATS callbacks are at-most-once.
+* Make re-entrant `nats_subscribe`/`nats_unsubscribe` from a callback nonblocking; overload returns an error instead of re-entering the deadlock.
+* Bound `nats_request_*` waits with the new `pgnats.request_timeout_max_ms` setting (default 60 s, superuser-only); non-positive timeouts are rejected and larger values are clamped.
+* Recover subscriber workers after a kill or configuration change and resubscribe without silent loss.
+
+### Fixed
+
+* Recover from partial `shm_mq` writes by retrying the same payload (`nowait`, `force_flush`) and popping only after success.
+* Keep unrelated databases responsive while a callback is slow or blocked.
+* Drain the launcher bus without head-of-line blocking and release the lock before sending.
+
+### Added
+
+* Deterministic black-box regression suite (`tests/deadlock`, `t00`–`t09`) covering the deadlock, saturation, partial sends, worker kill, callback flood, request timeout and missing-worker cases.
+
 ## [2.1.0] - 2026-12-04
 
 ### Fixed

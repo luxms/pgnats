@@ -1,12 +1,14 @@
+mod channel;
 mod context;
 mod nats;
 
 pub mod message;
 pub mod pg_api;
 
-use std::sync::{
-    mpsc::{channel, Sender},
-    Arc,
+use std::{
+    cell::Cell,
+    sync::Arc,
+    time::Instant,
 };
 
 use pgrx::{
@@ -26,6 +28,10 @@ use crate::{
         },
         ring_queue::RingQueue,
         subscriber::{
+            channel::{
+                WorkerChannels, CALLBACK_BATCH_SIZE, CALLBACK_BATCH_TIME_SLICE_MS,
+                OUTER_SERVICE_BUDGET_MS,
+            },
             context::SubscriberContext,
             message::{InternalWorkerMessage, SubscriberMessage},
             nats::NatsConnectionState,
@@ -39,6 +45,36 @@ use crate::{
     utils::{get_database_name, is_extension_installed, unpack_i64_to_oid_dsmh},
     warn,
 };
+
+thread_local! {
+    /// Marks the subscriber worker's main thread — the OS thread that runs SPI,
+    /// drains the launcher `shm_mq`, and dispatches callbacks. Set for the whole
+    /// of `background_worker_subscriber_main_internal` so a reentrant
+    /// `nats_subscribe`/`nats_unsubscribe` invoked from inside a callback can be
+    /// detected and routed to the nonblocking submission path.
+    static WORKER_MAIN_THREAD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the current thread is the subscriber worker's main thread.
+pub(crate) fn on_worker_main_thread() -> bool {
+    WORKER_MAIN_THREAD.with(|flag| flag.get())
+}
+
+/// RAII guard that marks the current thread as the worker main thread.
+struct WorkerMainGuard;
+
+impl WorkerMainGuard {
+    fn enter() -> Self {
+        WORKER_MAIN_THREAD.with(|flag| flag.set(true));
+        WorkerMainGuard
+    }
+}
+
+impl Drop for WorkerMainGuard {
+    fn drop(&mut self) {
+        WORKER_MAIN_THREAD.with(|flag| flag.set(false));
+    }
+}
 
 #[pgrx::pg_guard]
 #[unsafe(no_mangle)]
@@ -141,13 +177,13 @@ fn background_worker_subscriber_main_internal<const N: usize>(
             anyhow::anyhow!("Failed to initialize Tokio runtime in subscriber: {err}")
         })?;
 
-    let (msg_sender, msg_receiver) = channel();
+    let (channels, receivers) = WorkerChannels::new();
 
     let config = BackgroundWorker::transaction(|| fetch_config(fdw_extension_name));
 
     let nats = rt.block_on(NatsConnectionState::new(&config.nats_opt))?;
 
-    let mut ctx = SubscriberContext::new(rt, msg_sender.clone(), nats, config);
+    let mut ctx = SubscriberContext::new(rt, channels.clone(), nats, config);
     if let Err(err) = ctx.send_notification() {
         warn!(
             context = db_name,
@@ -169,6 +205,13 @@ fn background_worker_subscriber_main_internal<const N: usize>(
         }
     }
 
+    // Mark this OS thread as the worker main thread for the remainder of the
+    // function, so reentrant subscribe/unsubscribe calls made from inside a
+    // callback take the nonblocking submission path.
+    let _worker_main_guard = WorkerMainGuard::enter();
+
+    let mut last_dropped = 0u64;
+
     'bg_loop: while BackgroundWorker::wait_latch(Some(std::time::Duration::from_secs(1))) {
         let status = check_extension_status(fdw_extension_name);
 
@@ -188,30 +231,95 @@ fn background_worker_subscriber_main_internal<const N: usize>(
             warn!(context = db_name, "Migration check failed: {}", err);
         }
 
-        loop {
-            match recv.try_recv() {
-                Ok(Some(buf)) => {
-                    handle_message_from_shared_queue(&buf, &msg_sender, &mut ctx, db_name)
-                }
-                Ok(None) => break,
-                Err(err) => {
-                    warn!(
-                        context = db_name,
-                        "Error reading message from shared memory queue: {}", err
-                    );
+        // Service control and callbacks until quiescent, bounded per outer
+        // iteration so extension-status / migration checks still run during a
+        // continuous callback flood. Control is always served before a bounded
+        // callback batch, and re-checked after each batch.
+        let outer_start = Instant::now();
 
-                    break 'bg_loop;
+        loop {
+            let mut control_progress = false;
+
+            // 1a. Drain the launcher shm_mq (forwards control to the control
+            //     lane and applies config changes in place).
+            loop {
+                match recv.try_recv() {
+                    Ok(Some(buf)) => {
+                        control_progress = true;
+                        handle_message_from_shared_queue(&buf, &channels, &mut ctx, db_name);
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        warn!(
+                            context = db_name,
+                            "Error reading message from shared memory queue: {}", err
+                        );
+
+                        break 'bg_loop;
+                    }
                 }
+            }
+
+            // 1b. Drain the reliable control lane.
+            while let Ok(message) = receivers.control.try_recv() {
+                control_progress = true;
+
+                if ctx.is_replica() {
+                    debug!("Received internal message on replica. Ignoring.");
+                    continue;
+                }
+
+                handle_internal_message(&mut ctx, message, sub_table_name, db_name);
+            }
+
+            // 2. A bounded batch of callbacks (or a time slice), then re-check
+            //    control.
+            let batch_start = Instant::now();
+            let mut processed = 0usize;
+            while processed < CALLBACK_BATCH_SIZE
+                && batch_start.elapsed().as_millis() < CALLBACK_BATCH_TIME_SLICE_MS as u128
+            {
+                match receivers.callback.try_recv() {
+                    Ok(message) => {
+                        processed += 1;
+
+                        if ctx.is_replica() {
+                            continue;
+                        }
+
+                        handle_internal_message(&mut ctx, message, sub_table_name, db_name);
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            // 3. Quiescent (nothing processed) or the outer budget is spent:
+            //    yield to the outer loop so periodic checks still run.
+            if processed == 0 && !control_progress {
+                break;
+            }
+            if outer_start.elapsed().as_millis() >= OUTER_SERVICE_BUDGET_MS as u128 {
+                break;
             }
         }
 
-        while let Ok(message) = msg_receiver.try_recv() {
-            if ctx.is_replica() {
-                debug!("Received internal message on replica. Ignoring.");
-                continue;
-            }
-
-            handle_internal_message(&mut ctx, message, sub_table_name, db_name);
+        // Observability: report dropped callbacks and callback-lane depth.
+        let dropped = channels.metrics().dropped_callbacks();
+        if dropped != last_dropped {
+            warn!(
+                context = db_name,
+                "Dropped {} callback(s): bounded callback lane full (Core NATS is at-most-once)",
+                dropped
+            );
+            last_dropped = dropped;
+        }
+        if receivers.callback_depth() > 0 {
+            debug!(
+                context = db_name,
+                "Callback lane depth: {}, cumulative drops: {}",
+                receivers.callback_depth(),
+                dropped
+            );
         }
     }
 
@@ -222,7 +330,7 @@ fn background_worker_subscriber_main_internal<const N: usize>(
 
 fn handle_message_from_shared_queue(
     buf: &[u8],
-    sender: &Sender<InternalWorkerMessage>,
+    channels: &WorkerChannels,
     ctx: &mut SubscriberContext,
     db_name: &str,
 ) {
@@ -264,7 +372,7 @@ fn handle_message_from_shared_queue(
                 "Handling Subscribe for subject '{}', fn '{}'", subject, fn_name
             );
 
-            let _ = sender.send(InternalWorkerMessage::Subscribe {
+            channels.send_control(InternalWorkerMessage::Subscribe {
                 register: true,
                 subject: subject.to_string(),
                 fn_name: fn_name.to_string(),
@@ -276,7 +384,7 @@ fn handle_message_from_shared_queue(
                 "Handling Unsubscribe for subject '{}', fn '{}'", subject, fn_name
             );
 
-            let _ = sender.send(InternalWorkerMessage::Unsubscribe {
+            channels.send_control(InternalWorkerMessage::Unsubscribe {
                 subject: Arc::from(subject.as_str()),
                 fn_name: Arc::from(fn_name.as_str()),
             });

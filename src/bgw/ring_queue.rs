@@ -1,6 +1,16 @@
 use pgrx::PGRXSharedMemory;
 
-const HEADER_SIZE: usize = size_of::<usize>();
+pub(crate) const HEADER_SIZE: usize = size_of::<usize>();
+
+/// Errors surfaced by the allocation-free receive path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RingError {
+    /// The framed length exceeds the maximum payload size, or the read/write
+    /// pointers are inconsistent with the buffered data.
+    Corrupt,
+    /// The caller-provided output buffer is too small for the message.
+    TooSmall,
+}
 
 #[repr(C)]
 pub struct RingQueue<const CAPACITY: usize> {
@@ -170,6 +180,110 @@ impl<const CAPACITY: usize> RingQueue<CAPACITY> {
 
             Some(msg)
         }
+    }
+
+    /// Bounded, allocation-free receive.
+    ///
+    /// Validates the framed length and the read/write bounds *before* copying,
+    /// then copies the payload into `out`. Returns `Ok(None)` when the queue is
+    /// empty, `Err(RingError::Corrupt)` when the header is invalid, and
+    /// `Err(RingError::TooSmall)` when `out` cannot hold the message.
+    ///
+    /// On a corrupt header the read/write cursors are left untouched so the
+    /// caller can decide how to recover (e.g. [`RingQueue::clear`]).
+    // Implementation must be well-tested
+    #[allow(clippy::indexing_slicing)]
+    pub fn try_recv_into(&mut self, out: &mut [u8]) -> Result<Option<usize>, RingError> {
+        let read = self.read;
+        let write = self.write;
+
+        // Empty when the cursors coincide and the ring is not full.
+        if read == write && !self.is_full {
+            return Ok(None);
+        }
+
+        // A valid framed length can never exceed the payload area. Guard the
+        // subtraction so a too-small CAPACITY does not underflow.
+        if CAPACITY < HEADER_SIZE {
+            return Err(RingError::Corrupt);
+        }
+
+        // Read the length word, handling a header that wraps the ring end.
+        let mut len_bytes = [0u8; HEADER_SIZE];
+        let end_space = CAPACITY - read;
+        if end_space >= HEADER_SIZE {
+            len_bytes.copy_from_slice(&self.buffer[read..read + HEADER_SIZE]);
+        } else {
+            len_bytes[..end_space].copy_from_slice(&self.buffer[read..]);
+            len_bytes[end_space..].copy_from_slice(&self.buffer[..HEADER_SIZE - end_space]);
+        }
+
+        let msg_len = usize::from_le_bytes(len_bytes);
+
+        // Reject a length that cannot fit in the payload area.
+        if msg_len > CAPACITY - HEADER_SIZE {
+            return Err(RingError::Corrupt);
+        }
+
+        let total_len = HEADER_SIZE + msg_len;
+
+        // Bytes currently buffered. When full, the whole ring is occupied.
+        let available = if self.is_full {
+            CAPACITY
+        } else if write >= read {
+            write - read
+        } else {
+            CAPACITY - read + write
+        };
+
+        // The framed record must be fully present, otherwise the header (or the
+        // read/write cursors) are inconsistent with the buffered data.
+        if total_len > available {
+            return Err(RingError::Corrupt);
+        }
+
+        if msg_len > out.len() {
+            return Err(RingError::TooSmall);
+        }
+
+        // Copy the payload, handling a payload that wraps the ring end.
+        let data = (read + HEADER_SIZE) % CAPACITY;
+        let end_space = CAPACITY - data;
+        if end_space >= msg_len {
+            out[..msg_len].copy_from_slice(&self.buffer[data..data + msg_len]);
+        } else {
+            out[..end_space].copy_from_slice(&self.buffer[data..]);
+            out[end_space..msg_len].copy_from_slice(&self.buffer[..msg_len - end_space]);
+        }
+
+        self.read = (read + total_len) % CAPACITY;
+        self.is_full = false;
+
+        Ok(Some(msg_len))
+    }
+
+    /// Discard all buffered data by resetting the cursors to an empty state.
+    ///
+    /// This is the recovery action for an unrecoverably corrupt header: the
+    /// framing is broken, so message boundaries cannot be found again without
+    /// starting over.
+    pub fn clear(&mut self) {
+        self.read = 0;
+        self.write = 0;
+        self.is_full = false;
+    }
+}
+
+#[cfg(test)]
+impl<const CAPACITY: usize> RingQueue<CAPACITY> {
+    /// Test-only: access the raw ring buffer to craft corrupt frames.
+    pub(crate) fn debug_buffer_mut(&mut self) -> &mut [u8; CAPACITY] {
+        &mut self.buffer
+    }
+
+    /// Test-only: read the current read cursor.
+    pub(crate) fn debug_read(&self) -> usize {
+        self.read
     }
 }
 
@@ -354,5 +468,97 @@ mod tests {
         assert!(queue.try_send(&msg2).is_ok());
         assert_eq!(queue.try_recv().unwrap(), msg2);
         assert!(queue.try_recv().is_none());
+    }
+
+    #[test]
+    fn test_try_recv_into_empty() {
+        let mut queue = RingQueue::<TEST_CAPACITY>::default();
+        let mut out = [0u8; TEST_CAPACITY];
+        assert_eq!(queue.try_recv_into(&mut out), Ok(None));
+    }
+
+    #[test]
+    fn test_try_recv_into_roundtrip() {
+        let mut queue = RingQueue::<TEST_CAPACITY>::default();
+        let msg1 = b"hello";
+        let msg2 = b"world with a longer payload";
+
+        assert!(queue.try_send(msg1).is_ok());
+        assert!(queue.try_send(msg2).is_ok());
+
+        let mut out = [0u8; TEST_CAPACITY];
+        assert_eq!(queue.try_recv_into(&mut out).unwrap(), Some(msg1.len()));
+        assert_eq!(&out[..msg1.len()], msg1);
+        assert_eq!(queue.try_recv_into(&mut out).unwrap(), Some(msg2.len()));
+        assert_eq!(&out[..msg2.len()], msg2);
+        assert_eq!(queue.try_recv_into(&mut out), Ok(None));
+    }
+
+    #[test]
+    fn test_try_recv_into_corrupt_header() {
+        let mut queue = RingQueue::<TEST_CAPACITY>::default();
+        assert!(queue.try_send(&[1, 2, 3]).is_ok());
+
+        // Overwrite the length word with a value larger than the payload area.
+        let bogus = TEST_CAPACITY.to_le_bytes();
+        queue.debug_buffer_mut()[0..HEADER_SIZE].copy_from_slice(&bogus);
+
+        let mut out = [0u8; TEST_CAPACITY];
+        assert_eq!(queue.try_recv_into(&mut out), Err(RingError::Corrupt));
+
+        // The cursors are left untouched so the caller can reset.
+        assert_eq!(queue.debug_read(), 0);
+        queue.clear();
+        assert_eq!(queue.try_recv_into(&mut out), Ok(None));
+    }
+
+    #[test]
+    fn test_try_recv_into_corrupt_header_truncated_bounds() {
+        // A length word that is within the payload area but larger than the
+        // bytes actually buffered must be rejected as corrupt.
+        let mut queue = RingQueue::<TEST_CAPACITY>::default();
+        assert!(queue.try_send(&[1, 2, 3]).is_ok());
+
+        // Claim a length larger than the buffered record (5 payload bytes).
+        let bogus = (TEST_CAPACITY - HEADER_SIZE).to_le_bytes();
+        queue.debug_buffer_mut()[0..HEADER_SIZE].copy_from_slice(&bogus);
+
+        let mut out = [0u8; TEST_CAPACITY];
+        assert_eq!(queue.try_recv_into(&mut out), Err(RingError::Corrupt));
+    }
+
+    #[test]
+    fn test_try_recv_into_max_length() {
+        let mut queue = RingQueue::<TEST_CAPACITY>::default();
+        let payload = vec![0xAAu8; TEST_CAPACITY - HEADER_SIZE];
+        assert!(queue.try_send(&payload).is_ok());
+
+        let mut out = vec![0u8; TEST_CAPACITY - HEADER_SIZE];
+        assert_eq!(queue.try_recv_into(&mut out).unwrap(), Some(payload.len()));
+        assert_eq!(out, payload);
+
+        // A too-small output buffer must be rejected, not truncated.
+        assert!(queue.try_send(&payload).is_ok());
+        let mut small = [0u8; 1];
+        assert_eq!(queue.try_recv_into(&mut small), Err(RingError::TooSmall));
+    }
+
+    #[test]
+    fn test_try_recv_into_message_split_across_wrap() {
+        const BUF_SIZE: usize = HEADER_SIZE + 2 + HEADER_SIZE / 2;
+        let mut queue = RingQueue::<BUF_SIZE>::default();
+        let msg1 = [0x11u8; 2];
+        let msg2 = [0x22u8; 2];
+
+        assert!(queue.try_send(&msg1).is_ok());
+        let mut out = [0u8; BUF_SIZE];
+        assert_eq!(queue.try_recv_into(&mut out).unwrap(), Some(2));
+        assert_eq!(&out[..2], &msg1);
+
+        assert!(queue.try_send(&msg2).is_ok());
+        let mut out2 = [0u8; BUF_SIZE];
+        assert_eq!(queue.try_recv_into(&mut out2).unwrap(), Some(2));
+        assert_eq!(&out2[..2], &msg2);
+        assert_eq!(queue.try_recv_into(&mut out2), Ok(None));
     }
 }

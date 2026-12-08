@@ -1,0 +1,2 @@
+# transient per-test output files written by run.sh
+.t*.out

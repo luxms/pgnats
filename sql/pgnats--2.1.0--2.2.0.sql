@@ -1,0 +1,9 @@
+-- Deadlock and availability fixes (GHSA-6prf-2g74-m883); no SQL schema or
+-- signature changes.
+-- Install the rebuilt library and restart PostgreSQL before updating the
+-- extension. The new pgnats.request_timeout_max_ms setting and the bounded
+-- callback/control lanes are provided by the library binary.
+-- Existing nats_subscribe/nats_unsubscribe/nats_request_* signatures are
+-- unchanged, so no functions need to be recreated.
+-- Upgrades from older versions chain through the existing scripts:
+-- 1.0.0 -> 1.1.0 -> 1.1.1 -> 2.0.0 -> 2.1.0 -> 2.2.0.

@@ -39,7 +39,23 @@ macro_rules! impl_nats_request {
             $(#[$attr])*
                 pub fn [<nats_request_ $suffix>](subject: &str, payload: $ty, timeout: Option<i32>) -> anyhow::Result<Vec<u8>> {
                 $crate::ctx::with_authorized_context(|ctx| {
-                    ctx.rt.block_on(ctx.nats_connection.request(subject, payload, timeout.and_then(|x| x.try_into().ok())))
+                    // Resolve the timeout on the backend thread: reject <= 0 and
+                    // clamp to `pgnats.request_timeout_max_ms` (a NULL timeout is
+                    // bounded by that cap too).
+                    let deadline = $crate::guc::resolve_request_timeout(timeout)?;
+
+                    // Honor query cancel / statement_timeout / terminate before
+                    // entering the runtime wait. The wait itself is not
+                    // interruptible (see the module docs).
+                    ::pgrx::check_for_interrupts();
+
+                    let result = ctx.rt.block_on(ctx.nats_connection.request(subject, payload, deadline));
+
+                    // Surface a cancel that arrived during the wait as soon as the
+                    // runtime returns, before returning to the caller.
+                    ::pgrx::check_for_interrupts();
+
+                    result
                 })
             }
         }

@@ -42,3 +42,32 @@ pub enum LauncherMessage {
         master: bool,
     },
 }
+
+impl LauncherMessage {
+    /// The database OID this message targets, used for per-worker backpressure
+    /// routing during dispatch.
+    pub fn db_oid(&self) -> u32 {
+        match self {
+            LauncherMessage::DbExtensionStatus { db_oid, .. }
+            | LauncherMessage::NewConfig { db_oid, .. }
+            | LauncherMessage::Subscribe { db_oid, .. }
+            | LauncherMessage::Unsubscribe { db_oid, .. }
+            | LauncherMessage::SubscriberExit { db_oid, .. }
+            | LauncherMessage::ForeignServerDropped { db_oid } => *db_oid,
+            #[cfg(any(test, feature = "pg_test"))]
+            LauncherMessage::ChangeStatus { db_oid, .. } => *db_oid,
+        }
+    }
+
+    /// Whether this message drives worker registration/shutdown (and so is
+    /// always dispatched) rather than a delivery control (which is subject to
+    /// per-worker backpressure and may be deferred).
+    pub fn is_lifecycle(&self) -> bool {
+        matches!(
+            self,
+            LauncherMessage::DbExtensionStatus { .. }
+                | LauncherMessage::SubscriberExit { .. }
+                | LauncherMessage::ForeignServerDropped { .. }
+        )
+    }
+}

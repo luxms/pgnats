@@ -1,6 +1,6 @@
 [package]
 name = "pgnats"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 rust-version = "1.99.1"
 
@@ -23,6 +23,13 @@ kv = []
 object_store = []
 sub = ["postcard", "reqwest"]
 
+# Compile-only gate for the queue-interface unit tests
+# (src/pg_tests/queue_interface_tests.rs). These exercise the FROZEN
+# launcher-branch interfaces (`RingQueue::try_recv_into`, `dsm_queue_size`)
+# which only exist after the fix/launcher branch is merged. Do NOT enable on
+# v2.1.0 (the symbols are absent). See tests/deadlock/README.md.
+launcher-fix = []
+
 [dependencies]
 anyhow = { version = "1.0", default-features = false }
 async-nats = { version = "0.47.0" }
@@ -33,7 +40,7 @@ pgrx = { git = "https://github.com/luxms/pgrx", tag = "v0.20.1.1", version = "0.
 ] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.138"
-tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time"] }
 tokio-stream = { version = "0.1.17", features = ["net"] }
 
 postcard = { optional = true, version = "1.0.0", default-features = false, features = ["use-std"] }

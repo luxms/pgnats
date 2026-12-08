@@ -7,6 +7,21 @@ use std::{
 
 use crate::bgw::pgrx_wrappers::dsm::DynamicSharedMemory;
 
+/// Outcome of a single nonblocking, resumable send attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendProgress {
+    /// The entire frame has been written and is now visible to the receiver.
+    Sent,
+    /// Not completed; retry later with the *same* frame. The queue keeps
+    /// internal partial-send state, so the caller must not switch to a
+    /// different frame until it observes [`SendProgress::Sent`] or
+    /// [`SendProgress::Detached`].
+    WouldBlock,
+    /// The receiver has detached; the queue is unusable and partial state is
+    /// discarded.
+    Detached,
+}
+
 #[allow(dead_code)]
 #[derive(Debug)]
 pub struct ShmMqSender {
@@ -59,6 +74,49 @@ impl ShmMqSender {
 
     pub fn try_send(&mut self, data: &[u8]) -> anyhow::Result<bool> {
         self.send_internal(data, true)
+    }
+
+    /// Send one length-prefixed frame without blocking, tracking progress.
+    ///
+    /// `frame` is the raw payload; PostgreSQL's `shm_mq_send` adds its own
+    /// length word (a `Size` on the native endianness) before the payload and
+    /// the worker's `shm_mq_receive` reads it back. This is the *only* public
+    /// resumable form: `shm_mq_send` may be retried with the same `frame` after
+    /// a `WouldBlock`, because it retains its partial-write state internally.
+    ///
+    /// It uses `nowait=true` (never blocks) and `force_flush=true` (publish the
+    /// bytes and latch the receiver immediately, which is non-blocking). The
+    /// blocking behaviour of the previous path came from `nowait=false`, not
+    /// from `force_flush`.
+    ///
+    /// The caller must keep the frame until [`SendProgress::Sent`], then it may
+    /// discard the message and start the next one.
+    pub fn try_send_progress(&mut self, frame: &[u8]) -> anyhow::Result<SendProgress> {
+        // SAFETY:
+        // 1. `self.mqh` is a valid shm_mq_handle obtained via Postgres API.
+        // 2. `frame.as_ptr()` and `frame.len()` describe a valid memory region
+        //    that lives for the duration of the call.
+        // 3. Postgres does not retain the pointer after returning.
+        // 4. `nowait=true` means the call never blocks on the process latch.
+        let res = unsafe {
+            sys::shm_mq_send(
+                self.mqh.as_mut(),
+                frame.len(),
+                frame.as_ptr() as *const _,
+                true,
+                true,
+            )
+        };
+
+        match res {
+            sys::shm_mq_result::SHM_MQ_SUCCESS => Ok(SendProgress::Sent),
+            sys::shm_mq_result::SHM_MQ_WOULD_BLOCK => Ok(SendProgress::WouldBlock),
+            sys::shm_mq_result::SHM_MQ_DETACHED => Ok(SendProgress::Detached),
+            other => Err(anyhow::anyhow!(
+                "Unexpected shm_mq_send result: {}",
+                other
+            )),
+        }
     }
 
     fn send_internal(&mut self, data: &[u8], no_wait: bool) -> anyhow::Result<bool> {

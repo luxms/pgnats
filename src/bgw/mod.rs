@@ -21,6 +21,58 @@ pub const SUBSCRIBER_ENTRY_POINT: &str = "background_worker_subscriber_entry_poi
 pub const MESSAGE_BUS_SIZE: usize = 0x10000;
 pub const DSM_SIZE: usize = MESSAGE_BUS_SIZE >> 3;
 
+/// Round `value` up to PostgreSQL's maximum alignment (`MAXIMUM_ALIGNOF`),
+/// returning `None` on overflow.
+fn maxalign(value: usize) -> Option<usize> {
+    // MAXIMUM_ALIGNOF is a power of two on every supported platform.
+    let align = pgrx::pg_sys::MAXIMUM_ALIGNOF as usize;
+    let mask = align - 1;
+    value.checked_add(mask).map(|v| v & !mask)
+}
+
+/// The size to pass to `shm_mq_create` for a queue with at least `requested`
+/// bytes of capacity. Always at least `shm_mq_minimum_size`, and rounded up to
+/// `MAXIMUM_ALIGNOF` so `shm_mq_create`'s internal `MAXALIGN_DOWN` does not
+/// shrink it.
+///
+/// This replaces the old `min(requested, shm_mq_minimum_size)`, which collapsed
+/// the queue to an 8-byte usable ring.
+pub fn shm_mq_queue_size(requested: usize) -> anyhow::Result<usize> {
+    let aligned =
+        maxalign(requested).ok_or_else(|| anyhow::anyhow!("requested queue size overflow"))?;
+
+    // SAFETY: `shm_mq_minimum_size` is a backend global initialized before
+    // extension code runs and immutable thereafter.
+    let minimum = unsafe { pgrx::pg_sys::shm_mq_minimum_size };
+
+    Ok(aligned.max(minimum))
+}
+
+/// The DSM segment size needed to host a `shm_mq` sized by
+/// [`shm_mq_queue_size`], using checked arithmetic and a hard cap.
+///
+/// `shm_mq_queue_size` is the total `shm_mq` size and already includes its
+/// header (it is at least `shm_mq_minimum_size`, which equals
+/// `MAXALIGN(offsetof(shm_mq, mq_ring)) + MAXIMUM_ALIGNOF`). `shm_mq_create`
+/// derives the ring from this total internally, so the DSM allocation only
+/// needs a small margin for its own control header.
+pub fn dsm_queue_size(requested: usize) -> anyhow::Result<usize> {
+    // Conservative margin for DSM control-header overhead.
+    const DSM_CONTROL_OVERHEAD: usize = 64;
+    // Hard cap to refuse absurd allocations.
+    const MAX_DSM_QUEUE_SIZE: usize = 16 << 20;
+
+    let total = shm_mq_queue_size(requested)?
+        .checked_add(DSM_CONTROL_OVERHEAD)
+        .ok_or_else(|| anyhow::anyhow!("DSM queue size overflow"))?;
+
+    if total > MAX_DSM_QUEUE_SIZE {
+        anyhow::bail!("requested DSM queue size {total} exceeds cap {MAX_DSM_QUEUE_SIZE}");
+    }
+
+    Ok(total)
+}
+
 extension_sql!(
     r#"
     CREATE SCHEMA IF NOT EXISTS pgnats;
