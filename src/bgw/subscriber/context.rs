@@ -1,4 +1,4 @@
-use std::sync::{mpsc::Sender, Arc};
+use std::sync::Arc;
 
 use pgrx::bgworkers::BackgroundWorker;
 
@@ -6,6 +6,7 @@ use crate::{
     bgw::{
         notification::PgInstanceNotification,
         subscriber::{
+            channel::WorkerChannels,
             pg_api::{fetch_status, fetch_subject_with_callbacks, CallError, PgInstanceStatus},
             InternalWorkerMessage, NatsConnectionState,
         },
@@ -14,7 +15,7 @@ use crate::{
 };
 
 pub struct SubscriberContext {
-    sender: Sender<InternalWorkerMessage>,
+    channels: WorkerChannels,
 
     rt: tokio::runtime::Runtime,
     config: Config,
@@ -28,7 +29,7 @@ pub struct SubscriberContext {
 impl SubscriberContext {
     pub(super) fn new(
         rt: tokio::runtime::Runtime,
-        sender: Sender<InternalWorkerMessage>,
+        channels: WorkerChannels,
         nats: NatsConnectionState,
         config: Config,
     ) -> Self {
@@ -36,7 +37,7 @@ impl SubscriberContext {
 
         Self {
             rt,
-            sender,
+            channels,
             nats,
             config,
             status,
@@ -74,7 +75,7 @@ impl SubscriberContext {
     pub fn apply_config(&mut self, config: Config) -> anyhow::Result<()> {
         if self.config.nats_opt != config.nats_opt {
             self.nats
-                .reconnect_nats(&config.nats_opt, &self.rt, self.sender.clone())?;
+                .reconnect_nats(&config.nats_opt, &self.rt, self.channels.clone())?;
         }
         self.config = config;
         Ok(())
@@ -86,11 +87,12 @@ impl SubscriberContext {
         })?;
 
         for (subject, fn_name) in subs {
-            let _ = self.sender.send(InternalWorkerMessage::Subscribe {
-                register: false,
-                subject,
-                fn_name,
-            });
+            self.channels
+                .send_control(InternalWorkerMessage::Subscribe {
+                    register: false,
+                    subject,
+                    fn_name,
+                });
         }
 
         Ok(())
@@ -106,7 +108,7 @@ impl SubscriberContext {
 
     pub fn handle_subscribe(&mut self, subject: Arc<str>, fn_name: Arc<str>) {
         self.nats
-            .subscribe(subject, fn_name, &self.rt, self.sender.clone());
+            .subscribe(subject, fn_name, &self.rt, self.channels.clone());
     }
 
     pub fn handle_unsubscribe(&mut self, subject: Arc<str>, fn_name: Arc<str>) {

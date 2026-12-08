@@ -331,6 +331,23 @@ pub fn send_message_to_launcher_with_retry<const N: usize>(
     )
 }
 
+/// Serialize `msg` and attempt a single nonblocking admission to the launcher
+/// message bus. Used by the worker-side reentrant subscribe/unsubscribe path:
+/// it never sleeps or retries, so a full bus surfaces immediately as
+/// [`EnqueueError::Full`] (SQLSTATE 53400 via [`enqueue_result`]).
+pub fn send_message_to_launcher_nonblocking<const N: usize>(
+    bus: &PgLwLock<RingQueue<N>>,
+    msg: LauncherMessage,
+) -> Result<(), EnqueueError> {
+    let data =
+        postcard::to_stdvec(&msg).map_err(|e| EnqueueError::Serialize(anyhow::Error::new(e)))?;
+
+    match bus.exclusive().try_send(&data) {
+        Ok(()) => Ok(()),
+        Err(()) => Err(EnqueueError::Full),
+    }
+}
+
 /// Pure retry core: call `try_send` until it succeeds or `deadline` elapses,
 /// sleeping for a bounded, exponentially-increasing `wait` between attempts.
 /// Returns `EnqueueError::Full` when the bus is still full at the deadline (the

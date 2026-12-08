@@ -1,13 +1,13 @@
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
-    sync::{mpsc::Sender, Arc},
+    sync::Arc,
 };
 
 use tokio::task::JoinHandle;
 use tokio_stream::StreamExt;
 
 use crate::{
-    bgw::subscriber::{pg_api::CallError, InternalWorkerMessage},
+    bgw::subscriber::{channel::WorkerChannels, pg_api::CallError, InternalWorkerMessage},
     config::{NatsConnectionOptions, NatsTlsOptions},
     warn,
 };
@@ -36,7 +36,7 @@ impl NatsConnectionState {
         subject: Arc<str>,
         fn_name: Arc<str>,
         rt: &tokio::runtime::Runtime,
-        sender: Sender<InternalWorkerMessage>,
+        channels: WorkerChannels,
     ) {
         match self.subscriptions.entry(subject.clone()) {
             // Subject already exists; update or add the function handler
@@ -46,8 +46,12 @@ impl NatsConnectionState {
             // First time subscribing to this subject
             Entry::Vacant(se) => {
                 // Spawn a new handler task for the function
-                let handler =
-                    Self::spawn_subscription_task(self.client.clone(), rt, sender, subject.clone());
+                let handler = Self::spawn_subscription_task(
+                    self.client.clone(),
+                    rt,
+                    channels,
+                    subject.clone(),
+                );
 
                 let _ = se.insert(NatsSubscription {
                     handler,
@@ -120,7 +124,7 @@ impl NatsConnectionState {
         &mut self,
         config: &NatsConnectionOptions,
         rt: &tokio::runtime::Runtime,
-        sender: Sender<InternalWorkerMessage>,
+        channels: WorkerChannels,
     ) -> anyhow::Result<()> {
         let client = rt.block_on(Self::connect_nats(config))?;
 
@@ -128,7 +132,7 @@ impl NatsConnectionState {
 
         for (subject, sub) in &mut subs {
             sub.handler =
-                Self::spawn_subscription_task(client.clone(), rt, sender.clone(), subject.clone());
+                Self::spawn_subscription_task(client.clone(), rt, channels.clone(), subject.clone());
         }
 
         self.client = client;
@@ -176,21 +180,25 @@ impl NatsConnectionState {
     fn spawn_subscription_task(
         client: async_nats::Client,
         rt: &tokio::runtime::Runtime,
-        sender: Sender<InternalWorkerMessage>,
+        channels: WorkerChannels,
         subject: Arc<str>,
     ) -> JoinHandle<()> {
         rt.spawn(async move {
             match client.subscribe(subject.to_string()).await {
                 Ok(mut sub) => {
                     while let Some(msg) = sub.next().await {
-                        let _ = sender.send(InternalWorkerMessage::CallbackCall {
+                        // At-most-once: drop (and count) when the bounded
+                        // callback lane is full; never block the task.
+                        let _ = channels.try_send_callback(InternalWorkerMessage::CallbackCall {
                             subject: subject.clone(),
                             data: Arc::from(msg.payload.to_vec()),
                         });
                     }
                 }
                 Err(err) => {
-                    let _ = sender.send(InternalWorkerMessage::UnsubscribeSubject {
+                    // A subscribe failure is a control message: reliable, not
+                    // subject to the bounded callback lane.
+                    channels.send_control(InternalWorkerMessage::UnsubscribeSubject {
                         subject: subject.clone(),
                         reason: err.to_string(),
                     });
