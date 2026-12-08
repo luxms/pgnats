@@ -194,3 +194,44 @@ batches, and nonblocking reentrant subscribe/unsubscribe on the worker main
 thread. Phase 5 (`c3c1084`, finding D): `pgnats.request_timeout_max_ms`
 (default 60000 ms, `SUSET`), reject `<= 0` / clamp `> cap`, and
 `tokio::time::timeout` around the reply wait.
+
+## 2.2.0 release commit (`35288c5`)
+
+Re-ran the full default suite after the version/changelog/migration commit on
+the same private target. Both PG versions pass; the only later change is this
+documentation section.
+
+### PG17
+
+```
+t00_build_identity PASS installed short_commit matches source (35288c5)
+t01_poc_deadlock PASS
+t02_slow_callback_concurrent_subscribe PASS
+t03_unrelated_work_progress PASS
+t04_queue_saturation PASS (SQLSTATE 53400)
+t05_partial_send PASS
+t06_worker_kill_reconnect PASS
+t07_callback_flood PASS (RSS growth 8632 kB <= 16384 kB)
+t08_request_timeout PASS
+t09_missing_worker_subscribe PASS
+ALL TESTS PASS
+```
+
+### PG15
+
+```
+t00_build_identity PASS installed short_commit matches source (35288c5)
+t01_poc_deadlock PASS
+t02_slow_callback_concurrent_subscribe PASS
+t03_unrelated_work_progress PASS
+t04_queue_saturation PASS (SQLSTATE 53400)
+t05_partial_send PASS
+t06_worker_kill_reconnect PASS
+t07_callback_flood PASS (RSS growth 8760 kB <= 16384 kB)
+t08_request_timeout PASS
+t09_missing_worker_subscribe PASS
+ALL TESTS PASS
+```
+
+Upgrade path: `sql/pgnats--2.1.0--2.2.0.sql` is comment-only (no schema or
+signature changes); older versions chain through the existing scripts.
