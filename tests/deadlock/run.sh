@@ -15,17 +15,16 @@
 # Env knobs:
 #   PGVER            15 | 17                       (default 17)
 #   SKIP_INSTALL     1 to skip `cargo pgrx install` (and the identity guard)
-#   TESTS            glob(s) of tests/ scripts     (default: in-pilot set)
+#   TESTS            glob(s) of tests/ scripts     (default: full set t00..t09)
 #   WATCHDOG_SECS    per-step watchdog seconds     (default 10)
 #   PER_TEST_TIMEOUT outer watchdog per test       (default 120)
 #   EXPECT_COMMIT    override the expected build short_commit (pre-fix baseline
 #                    runs only; default = `git rev-parse --short HEAD`)
 #
-# Default TESTS is t00 (the build-identity guard) + the in-pilot set
-# (t01..t06, t09). t07 (callback flood, Phase 4) and t08 (request-timeout
-# clamp, Phase 5) are out of scope for the pilot fix/launcher branch and remain
-# HANG there; run them explicitly once those phases land:
-#   TESTS='/work/pgnats/tests/deadlock/tests/t*.sh'
+# Default TESTS is the full set (t00..t09): the build-identity guard, the
+# launcher/queue/deadlock tests, and the Phase 4/5 tests t07 (callback flood)
+# and t08 (request timeout). Both PASS on the completed branch and HANG on
+# pre-fix v2.1.0. Override TESTS to run a subset.
 #
 # The shared CARGO_TARGET_DIR is reused across worktrees; cargo's mtime-based
 # freshness can otherwise reuse a stale (pre-fix) artifact. Two mitigations:
@@ -44,7 +43,7 @@ REPO_ROOT="$(cd "$HARNESS_DIR/../.." && pwd)"
 
 PGVER="${PGVER:-17}"
 SKIP_INSTALL="${SKIP_INSTALL:-0}"
-TESTS="${TESTS:-$HARNESS_DIR/tests/t0[0-6]_*.sh $HARNESS_DIR/tests/t09_*.sh}"
+TESTS="${TESTS:-$HARNESS_DIR/tests/t*.sh}"
 WATCHDOG_SECS="${WATCHDOG_SECS:-10}"
 PER_TEST_TIMEOUT="${PER_TEST_TIMEOUT:-120}"
 

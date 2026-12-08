@@ -113,8 +113,8 @@ control buffering) and 5 (request-timeout clamp) are **not** in this pilot.
 | t05 oversized control message | PASS (slow stream; regression guard) | PASS |
 | t06 worker kill + reconnect | recorded empirically | PASS |
 | t09 missing-worker subscribe | **FAIL** (silently lost) | PASS (error or restart) |
-| t07 callback flood | **HANG** (control starved) | **Phase 4 — not in this pilot** (still HANG) |
-| t08 request timeout | **HANG** (unbounded wait) | **Phase 5 — not in this pilot** (still HANG) |
+| t07 callback flood | **HANG** (control starved) | PASS (control installed under flood; RSS bounded) |
+| t08 request timeout | **HANG** (unbounded wait) | PASS (clamped to the GUC cap; bounded error) |
 | queue_interface_tests (Rust) | not compiled (feature off) | PASS (after merge) |
 
 `run.sh` asserts the *fixed* behavior and exits non-zero on any HANG/FAIL, so it
@@ -124,9 +124,8 @@ Each test branches on the launcher's wait state: if `MessageQueueSend` /
 absent (fixed) it asserts the fixed outcome (completion / dispatch / 53400) and
 passes. It never fails merely because the pre-fix wait state is absent.
 
-The **default `TESTS` is `t00` + the in-pilot set** (`t01..t06`, `t09`); the
-out-of-pilot Phase 4/5 tests (`t07`, `t08`) are not run by default. Run them
-explicitly once those phases land:
+The **default `TESTS` is the full set** (`t00..t09`), including the Phase 4/5
+tests (`t07`, `t08`). Override `TESTS` to run a subset:
 
 ```bash
 -e TESTS='/work/pgnats/tests/deadlock/tests/t*.sh'
@@ -160,8 +159,8 @@ See `VALIDATION.md` for exact commands and observed output.
    must observe at least one 53400 with no hang; on pre-fix it only reproduces
    the hang. t03/t09 require the head-of-line / no-silent-loss amendments. t05
    is a regression guard that may already PASS pre-fix.
-4. Once Phases 4/5 land, re-run `t07`/`t08` explicitly
-   (`TESTS='/work/pgnats/tests/deadlock/tests/t*.sh'`).
+4. Phases 4/5 landed; `t07`/`t08` are in the default set and PASS on the
+   completed branch (pre-fix v2.1.0 still HANGs).
 5. If the launcher branch renamed `RingError` or moved `dsm_queue_size`, adjust
    `queue_interface_tests.rs` (it deliberately only depends on the method name
    and return shape, not the error type).
