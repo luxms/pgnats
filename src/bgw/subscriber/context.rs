@@ -98,6 +98,16 @@ impl SubscriberContext {
         Ok(())
     }
 
+    /// Drops every subscription held in memory and, on a primary, subscribes
+    /// again to what the subscriptions table holds now.
+    pub fn reload_subscriptions(&mut self, subscriptions_table_name: &str) -> anyhow::Result<()> {
+        let _ = self.nats.unsubscribe_all();
+        if self.is_master() {
+            self.restore_state(subscriptions_table_name)?;
+        }
+        Ok(())
+    }
+
     pub fn is_master(&self) -> bool {
         self.status == PgInstanceStatus::Master
     }
