@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+* Roll back a subscription callback that fails. The callback ran in a transaction that was committed whatever it returned, so rows it wrote before raising an error were kept. A commit that fails (a deferred constraint, for example) is now rolled back as well, instead of stopping the subscriber worker and losing the messages after it.
+
 ## [2.2.0] - 2026-12-09
 
 ### Security

@@ -1,4 +1,4 @@
-use pgrx::{PgSqlErrorCode, PgTryBuilder, Spi};
+use pgrx::{pg_sys, PgSqlErrorCode, PgTryBuilder, Spi};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -145,4 +145,56 @@ pub fn call_function(callback: &str, data: &[u8]) -> Result<(), CallError> {
         _ => Err(CallError::Other(anyhow::anyhow!("{e:?}"))),
     })
     .execute()
+}
+
+/// Runs `body` in a transaction of its own: commits when it returns `Ok`, and
+/// aborts, undoing everything it wrote, when it returns `Err` or when the
+/// commit itself fails (a deferred constraint, for example).
+///
+/// `BackgroundWorker::transaction` commits whatever the body returns, so a
+/// callback that wrote rows and then raised an error had those rows committed.
+///
+/// `body` must catch its own PostgreSQL errors (as `call_function` does): an
+/// error caught inside a transaction leaves it unusable for anything but abort.
+pub fn run_in_transaction(body: impl FnOnce() -> Result<(), CallError>) -> Result<(), CallError> {
+    // SAFETY: called on the worker's main thread, outside any transaction.
+    unsafe {
+        pg_sys::SetCurrentStatementStartTimestamp();
+        pg_sys::StartTransactionCommand();
+        pg_sys::PushActiveSnapshot(pg_sys::GetTransactionSnapshot());
+    }
+
+    if let Err(err) = body() {
+        // SAFETY: the error was caught and flushed; aborting cleans up what
+        // the failed call left behind (SPI stack, snapshots, locks).
+        unsafe { pg_sys::AbortCurrentTransaction() };
+        return Err(err);
+    }
+
+    let committed = PgTryBuilder::new(|| {
+        // SAFETY: the body succeeded, so the snapshot it was given is on top.
+        unsafe {
+            pg_sys::PopActiveSnapshot();
+            pg_sys::CommitTransactionCommand();
+        }
+        Ok(())
+    })
+    .catch_others(|e| match e {
+        pgrx::pg_sys::panic::CaughtError::PostgresError(err) => {
+            Err(CallError::Other(anyhow::anyhow!(
+                "commit failed: Code '{}': {}",
+                err.sql_error_code(),
+                err.message()
+            )))
+        }
+        _ => Err(CallError::Other(anyhow::anyhow!("commit failed: {e:?}"))),
+    })
+    .execute();
+
+    if committed.is_err() {
+        // SAFETY: as after a failed body; this is what PostgresMain does after
+        // an error raised during commit.
+        unsafe { pg_sys::AbortCurrentTransaction() };
+    }
+    committed
 }

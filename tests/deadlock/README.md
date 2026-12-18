@@ -26,6 +26,7 @@ tests/deadlock/
     t07_callback_flood.sh                   bounded memory / control resumes (C/J)
     t08_request_timeout.sh                  nats_request_* timeout clamp (D)
     t09_missing_worker_subscribe.sh         no silent loss for a dead worker
+    t10_callback_failure_rollback.sh        failed callback / commit rolled back
 src/pg_tests/queue_interface_tests.rs       #[pg_test] units for the frozen
                                             `try_recv_into` / `dsm_queue_size`
                                             interfaces (gated behind the
