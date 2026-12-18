@@ -26,6 +26,7 @@ tests/deadlock/
     t07_callback_flood.sh                   bounded memory / control resumes (C/J)
     t08_request_timeout.sh                  nats_request_* timeout clamp (D)
     t09_missing_worker_subscribe.sh         no silent loss for a dead worker
+    t11_extension_recreate.sh               DROP/CREATE EXTENSION drops old subscriptions
 src/pg_tests/queue_interface_tests.rs       #[pg_test] units for the frozen
                                             `try_recv_into` / `dsm_queue_size`
                                             interfaces (gated behind the

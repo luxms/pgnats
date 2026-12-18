@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+* Drop the subscriptions of a dropped extension. When `pgnats` was dropped and created again between two of the subscriber worker's status checks, the worker kept the subscriptions it had loaded from the old subscriptions table, so callbacks subscribed before the recreation kept being called. The worker now notices the new extension and reloads its subscriptions from the new table.
+
 ## [2.2.0] - 2026-12-09
 
 ### Security

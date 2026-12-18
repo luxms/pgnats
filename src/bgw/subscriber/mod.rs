@@ -42,7 +42,7 @@ use crate::{
     config::{fetch_config, fetch_fdw_server_name},
     constants::{EXTENSION_NAME, FDW_EXTENSION_NAME},
     debug, error, log,
-    utils::{get_database_name, is_extension_installed, unpack_i64_to_oid_dsmh},
+    utils::{extension_oid, get_database_name, unpack_i64_to_oid_dsmh},
     warn,
 };
 
@@ -154,7 +154,7 @@ fn background_worker_subscriber_main_internal<const N: usize>(
     db_name: &str,
     dsmh: DsmHandle,
 ) -> anyhow::Result<()> {
-    let status = check_extension_status(fdw_extension_name);
+    let (status, mut extension_oid) = check_extension_status(fdw_extension_name);
 
     send_message_to_launcher(
         launcher_bus,
@@ -213,7 +213,7 @@ fn background_worker_subscriber_main_internal<const N: usize>(
     let mut last_dropped = 0u64;
 
     'bg_loop: while BackgroundWorker::wait_latch(Some(std::time::Duration::from_secs(1))) {
-        let status = check_extension_status(fdw_extension_name);
+        let (status, current_oid) = check_extension_status(fdw_extension_name);
 
         match status {
             ExtensionStatus::NoExtension => {
@@ -225,6 +225,29 @@ fn background_worker_subscriber_main_internal<const N: usize>(
                 ));
             }
             _ => {}
+        }
+
+        // DROP EXTENSION and CREATE EXTENSION (and CREATE SERVER) between two
+        // checks: the worker never sees the extension missing, but the
+        // subscriptions table it restored from was dropped and created empty.
+        // The new extension has a new OID: drop the subscriptions held in
+        // memory and load them again from the new table, so callbacks
+        // subscribed to the old extension stop being called.
+        if current_oid != extension_oid {
+            if extension_oid.is_some() {
+                log!(
+                    context = db_name,
+                    "Extension '{}' was dropped and created again; reloading subscriptions",
+                    EXTENSION_NAME
+                );
+                if let Err(error) = ctx.reload_subscriptions(sub_table_name) {
+                    warn!(
+                        context = db_name,
+                        "Failed to reload subscriptions: {}", error
+                    );
+                }
+            }
+            extension_oid = current_oid;
         }
 
         if let Err(err) = ctx.check_migration(sub_table_name) {
@@ -483,16 +506,18 @@ fn handle_internal_message(
     }
 }
 
-fn check_extension_status(fdw_extension_name: &str) -> ExtensionStatus {
-    let is_installed = BackgroundWorker::transaction(|| is_extension_installed(EXTENSION_NAME));
+/// The extension's status, and its OID when it is installed: a new OID means
+/// it was dropped and created again.
+fn check_extension_status(fdw_extension_name: &str) -> (ExtensionStatus, Option<sys::Oid>) {
+    let oid = BackgroundWorker::transaction(|| extension_oid(EXTENSION_NAME));
 
-    if is_installed {
-        if BackgroundWorker::transaction(|| fetch_fdw_server_name(fdw_extension_name)).is_some() {
-            ExtensionStatus::Exist
-        } else {
-            ExtensionStatus::NoForeignServer
-        }
-    } else {
+    let status = if oid.is_none() {
         ExtensionStatus::NoExtension
-    }
+    } else if BackgroundWorker::transaction(|| fetch_fdw_server_name(fdw_extension_name)).is_some()
+    {
+        ExtensionStatus::Exist
+    } else {
+        ExtensionStatus::NoForeignServer
+    };
+    (status, oid)
 }
