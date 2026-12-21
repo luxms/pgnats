@@ -427,7 +427,7 @@ fn add_subscribe_workers(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::{retry_loop, EnqueueError};
 
     #[test]
@@ -473,7 +473,7 @@ mod tests {
 // cannot resolve those backend symbols, even when the warning path is not taken.
 #[cfg(any(test, feature = "pg_test"))]
 #[pgrx::pg_schema]
-mod launcher_dispatch_tests {
+mod tests {
     use pgrx::pg_test;
 
     use super::LauncherScratch;
