@@ -125,8 +125,8 @@ Each test branches on the launcher's wait state: if `MessageQueueSend` /
 absent (fixed) it asserts the fixed outcome (completion / dispatch / 53400) and
 passes. It never fails merely because the pre-fix wait state is absent.
 
-The **default `TESTS` is the full set** (`t00..t09`), including the Phase 4/5
-tests (`t07`, `t08`). Override `TESTS` to run a subset:
+The **default `TESTS` is the full set** (`t00..t10`), including the Phase 4/5
+tests (`t07`, `t08`) and callback rollback (`t10`). Override `TESTS` to run a subset:
 
 ```bash
 -e TESTS='/work/pgnats/tests/deadlock/tests/t*.sh'

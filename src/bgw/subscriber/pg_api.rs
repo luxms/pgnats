@@ -148,8 +148,9 @@ pub fn call_function(callback: &str, data: &[u8]) -> Result<(), CallError> {
 }
 
 /// Runs `body` in a transaction of its own: commits when it returns `Ok`, and
-/// aborts, undoing everything it wrote, when it returns `Err` or when the
+/// aborts its transactional database writes when it returns `Err` or when the
 /// commit itself fails (a deferred constraint, for example).
+/// Nontransactional effects such as NATS publishes and sequence increments are not undone.
 ///
 /// `BackgroundWorker::transaction` commits whatever the body returns, so a
 /// callback that wrote rows and then raised an error had those rows committed.
