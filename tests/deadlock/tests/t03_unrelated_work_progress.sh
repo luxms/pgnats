@@ -43,11 +43,18 @@ psql_db_q "$OTHER_DB" -c "CREATE EXTENSION pgnats;" >/dev/null \
 psql_db_q "$OTHER_DB" -c "CREATE SERVER nats_srv FOREIGN DATA WRAPPER pgnats_fdw OPTIONS (host '$NATS_HOST', port '$NATS_PORT');" >/dev/null \
     || finish ERROR "CREATE SERVER in $OTHER_DB failed"
 
-# Wait for the second database's worker to appear (datname-scoped, so the
-# numbering shift from the startup worker does not matter).
-if ! wait_for_backend 'pgnats_bgw_subscriber_%' 20; then
+# Wait for both databases' workers, regardless of their startup order or
+# worker numbering.
+worker_deadline=$(( $(date +%s) + 20 ))
+ready_databases="0"
+while [ "$(date +%s)" -lt "$worker_deadline" ]; do
+    ready_databases="$(psql_q -c "SELECT count(DISTINCT datname) FROM pg_stat_activity WHERE backend_type LIKE 'pgnats_bgw_subscriber_%' AND datname IN (current_database(), '$OTHER_DB');")"
+    [ "${ready_databases:-0}" -eq 2 ] && break
+    sleep 0.2
+done
+if [ "${ready_databases:-0}" -ne 2 ]; then
     dump_wait_events
-    finish ERROR "second database's worker never started"
+    finish ERROR "both databases' workers did not start"
 fi
 # Confirm there are two running subscriber backends (one per database).
 nsubs="$(psql_q -c "SELECT count(*) FROM pg_stat_activity WHERE backend_type LIKE 'pgnats_bgw_subscriber_%';")"
