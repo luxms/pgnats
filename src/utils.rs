@@ -124,13 +124,26 @@ pub fn get_database_name(oid: sys::Oid) -> Option<String> {
     Some(db_name.to_string_lossy().to_string())
 }
 
-pub fn is_extension_installed(name: &str) -> bool {
-    let query = "SELECT 1 FROM pg_extension WHERE extname = $1";
+/// The OID of the installed extension `name`, or `None` if it is not installed.
+pub fn extension_oid(name: &str) -> Option<sys::Oid> {
+    pgrx::Spi::get_one_with_args::<sys::Oid>(
+        "SELECT oid FROM pg_catalog.pg_extension WHERE extname = $1",
+        &[name.into()],
+    )
+    .ok()
+    .flatten()
+}
 
-    pgrx::Spi::connect(|client| {
-        let result = client.select(query, None, &[name.into()]);
-        result.is_ok_and(|tuple| !tuple.is_empty())
-    })
+/// Identify the extension instance and the SQL transaction admitting a control.
+/// Call from a PostgreSQL backend while a transaction is active.
+pub fn extension_control_identity() -> anyhow::Result<(u32, u64)> {
+    let oid = extension_oid(crate::constants::EXTENSION_NAME)
+        .ok_or_else(|| anyhow::anyhow!("Extension 'pgnats' is not installed"))?;
+    // SAFETY: control producers run on the PostgreSQL backend thread inside
+    // the SQL statement's transaction. PostgreSQL owns and returns this scalar
+    // full transaction ID; no PostgreSQL allocation or pointer escapes.
+    let origin_xid = unsafe { sys::GetTopFullTransactionId() }.value;
+    Ok((oid.to_u32(), origin_xid))
 }
 
 /// Resolve precisely one bytea input, preserving SQL identifier boundaries.

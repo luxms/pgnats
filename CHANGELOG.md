@@ -5,6 +5,8 @@
 ### Fixed
 
 * Roll back a subscription callback that fails. The callback ran in a transaction that was committed whatever it returned, so rows it wrote before raising an error were kept. A commit that fails (a deferred constraint, for example) is now rolled back as well, instead of stopping the subscriber worker and losing the messages after it.
+* Drop the subscriptions of a dropped extension. When `pgnats` was dropped and created again between two of the subscriber worker's status checks, the worker kept the subscriptions it had loaded from the old subscriptions table, so callbacks subscribed before the recreation kept being called. The worker now notices the new extension and reloads its subscriptions from the new table.
+* Reject queued controls and NATS task messages from replaced subscriptions, retry failed restoration, and retain recreation commands until their creating transaction resolves. Reload committed foreign-server configuration with subscriptions. Restart PostgreSQL after installing this update because the internal control-message format changed.
 
 ## [2.2.0] - 2026-12-09
 

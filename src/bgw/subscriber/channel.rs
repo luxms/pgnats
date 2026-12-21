@@ -14,6 +14,7 @@
 //! - **Control** is reliable: `send_control` never blocks (the upstream
 //!   launcher mailbox already bounds the control rate, so the unbounded lane
 //!   cannot grow without bound) and never drops an admitted message.
+//!   The worker intentionally ignores commands belonging to a replaced extension.
 //! - **Callbacks** are Core-NATS at-most-once: `try_send_callback` returns
 //!   `false` and increments the drop counter when the bounded lane is full;
 //!   the message is discarded, never buffered without bound, and the
@@ -163,10 +164,10 @@ impl WorkerChannels {
     pub fn send_control(&self, msg: InternalWorkerMessage) {
         // Unbounded lane: `send` never blocks, and the lane is drained in full
         // every outer worker iteration. Its inputs are finite — the launcher's
-        // shm_mq (bounded by the per-worker mailbox), one Subscribe per catalog
-        // row in restore_state, and one UnsubscribeSubject on a subscribe
-        // failure — so it cannot grow without bound. A hard capacity would make
-        // control delivery fallible; reliability is why this lane is unbounded.
+        // shm_mq (bounded by the per-worker mailbox) and one UnsubscribeSubject
+        // on a subscribe failure — so it cannot grow without bound. A hard
+        // capacity would make control delivery fallible; reliability is why
+        // this lane is unbounded.
         let _ = self.control.send(msg);
     }
 
@@ -195,6 +196,7 @@ mod tests {
 
     fn callback(subject: &str, data: &[u8]) -> InternalWorkerMessage {
         InternalWorkerMessage::CallbackCall {
+            generation: 0,
             subject: Arc::from(subject),
             data: Arc::from(data),
         }
@@ -224,6 +226,7 @@ mod tests {
     fn test_control_lane_is_reliable() {
         let (tx, rx) = WorkerChannels::new();
         tx.send_control(InternalWorkerMessage::Subscribe {
+            extension_oid: 1,
             register: true,
             subject: "sub".into(),
             fn_name: "fn".into(),

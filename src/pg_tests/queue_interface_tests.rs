@@ -14,12 +14,11 @@
 // The tests intentionally avoid naming `RingError` (so they only depend on the
 // method name and return shape, not the error type's location).
 
+// Keep test-only lint allowances outside the pg_schema macro's module body.
 #[cfg(any(test, feature = "pg_test"))]
+#[allow(clippy::expect_used, clippy::indexing_slicing)]
 #[pgrx::prelude::pg_schema]
 mod tests {
-    // Test-only code: allow the crate's stricter clippy lints here.
-    #![allow(clippy::expect_used, clippy::indexing_slicing)]
-
     use pgrx::pg_test;
 
     use crate::bgw::ring_queue::RingQueue;

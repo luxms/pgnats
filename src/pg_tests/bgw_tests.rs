@@ -488,9 +488,13 @@ pub(super) mod tests {
         fn_name: String,
         queue: &PgLwLock<RingQueue<N>>,
     ) {
+        let (extension_oid, origin_xid) = crate::utils::extension_control_identity()
+            .expect("pgnats must be installed for worker tests");
         crate::bgw::launcher::send_message_to_launcher_with_retry(
             queue,
             crate::bgw::launcher::message::LauncherMessage::Subscribe {
+                extension_oid,
+                origin_xid,
                 db_oid: unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32(),
                 subject,
                 fn_name,
@@ -519,9 +523,13 @@ pub(super) mod tests {
         fn_name: String,
         queue: &PgLwLock<RingQueue<N>>,
     ) {
+        let (extension_oid, origin_xid) = crate::utils::extension_control_identity()
+            .expect("pgnats must be installed for worker tests");
         crate::bgw::launcher::send_message_to_launcher_with_retry(
             queue,
             crate::bgw::launcher::message::LauncherMessage::Unsubscribe {
+                extension_oid,
+                origin_xid,
                 db_oid: unsafe { pgrx::pg_sys::MyDatabaseId }.to_u32(),
                 subject,
                 fn_name,

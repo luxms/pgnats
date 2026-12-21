@@ -20,6 +20,8 @@ pub(super) struct NatsSubscription {
 pub(super) struct NatsConnectionState {
     client: async_nats::Client,
     subscriptions: HashMap<Arc<str>, NatsSubscription>,
+    // Captured by each task, so queued messages cannot cross a full reset.
+    generation: u64,
 }
 
 impl NatsConnectionState {
@@ -28,6 +30,7 @@ impl NatsConnectionState {
         Ok(Self {
             client,
             subscriptions: HashMap::new(),
+            generation: 0,
         })
     }
 
@@ -51,6 +54,7 @@ impl NatsConnectionState {
                     rt,
                     channels,
                     subject.clone(),
+                    self.generation,
                 );
 
                 let _ = se.insert(NatsSubscription {
@@ -79,6 +83,10 @@ impl NatsConnectionState {
     }
 
     pub(super) fn unsubscribe_all(&mut self) -> HashMap<Arc<str>, NatsSubscription> {
+        // Invalidate queued messages before cancellation, which is asynchronous.
+        // Never wrap and reuse an identity: MAX is reserved as invalid, so an
+        // exhausted worker rejects task messages until it is restarted.
+        self.generation = self.generation.saturating_add(1);
         let subs = std::mem::take(&mut self.subscriptions);
         for sub in subs.values() {
             sub.handler.abort();
@@ -87,13 +95,21 @@ impl NatsConnectionState {
         subs
     }
 
+    pub(super) fn is_current_generation(&self, generation: u64) -> bool {
+        self.generation != u64::MAX && self.generation == generation
+    }
+
     pub(super) fn run_callbacks(
         &mut self,
+        generation: u64,
         subject: &str,
         db_name: &str,
         data: Arc<[u8]>,
         callback: impl Fn(&str, &[u8]) -> Result<(), CallError>,
     ) {
+        if !self.is_current_generation(generation) {
+            return;
+        }
         if let Some(subject) = self.subscriptions.get_mut(subject) {
             subject.funcs.retain(|fnname| {
                 if let Err(err) = callback(fnname, &data) {
@@ -131,8 +147,13 @@ impl NatsConnectionState {
         let mut subs = self.unsubscribe_all();
 
         for (subject, sub) in &mut subs {
-            sub.handler =
-                Self::spawn_subscription_task(client.clone(), rt, channels.clone(), subject.clone());
+            sub.handler = Self::spawn_subscription_task(
+                client.clone(),
+                rt,
+                channels.clone(),
+                subject.clone(),
+                self.generation,
+            );
         }
 
         self.client = client;
@@ -182,6 +203,7 @@ impl NatsConnectionState {
         rt: &tokio::runtime::Runtime,
         channels: WorkerChannels,
         subject: Arc<str>,
+        generation: u64,
     ) -> JoinHandle<()> {
         rt.spawn(async move {
             match client.subscribe(subject.to_string()).await {
@@ -190,6 +212,7 @@ impl NatsConnectionState {
                         // At-most-once: drop (and count) when the bounded
                         // callback lane is full; never block the task.
                         let _ = channels.try_send_callback(InternalWorkerMessage::CallbackCall {
+                            generation,
                             subject: subject.clone(),
                             data: Arc::from(msg.payload.to_vec()),
                         });
@@ -199,6 +222,7 @@ impl NatsConnectionState {
                     // A subscribe failure is a control message: reliable, not
                     // subject to the bounded callback lane.
                     channels.send_control(InternalWorkerMessage::UnsubscribeSubject {
+                        generation,
                         subject: subject.clone(),
                         reason: err.to_string(),
                     });

@@ -157,7 +157,9 @@ pub fn call_function(callback: &str, data: &[u8]) -> Result<(), CallError> {
 ///
 /// `body` must catch its own PostgreSQL errors (as `call_function` does): an
 /// error caught inside a transaction leaves it unusable for anything but abort.
-pub fn run_in_transaction(body: impl FnOnce() -> Result<(), CallError>) -> Result<(), CallError> {
+/// Returned values must remain valid after the transaction ends, such as
+/// Rust-owned strings and collections, rather than transaction-context pointers.
+pub fn run_in_transaction<T>(body: impl FnOnce() -> Result<T, CallError>) -> Result<T, CallError> {
     // SAFETY: called on the worker's main thread, outside any transaction.
     unsafe {
         pg_sys::SetCurrentStatementStartTimestamp();
@@ -165,12 +167,15 @@ pub fn run_in_transaction(body: impl FnOnce() -> Result<(), CallError>) -> Resul
         pg_sys::PushActiveSnapshot(pg_sys::GetTransactionSnapshot());
     }
 
-    if let Err(err) = body() {
-        // SAFETY: the error was caught and flushed; aborting cleans up what
-        // the failed call left behind (SPI stack, snapshots, locks).
-        unsafe { pg_sys::AbortCurrentTransaction() };
-        return Err(err);
-    }
+    let value = match body() {
+        Ok(value) => value,
+        Err(err) => {
+            // SAFETY: the error was caught and flushed; aborting cleans up what
+            // the failed call left behind (SPI stack, snapshots, locks).
+            unsafe { pg_sys::AbortCurrentTransaction() };
+            return Err(err);
+        }
+    };
 
     let committed = PgTryBuilder::new(|| {
         // SAFETY: the body succeeded, so the snapshot it was given is on top.
@@ -197,5 +202,5 @@ pub fn run_in_transaction(body: impl FnOnce() -> Result<(), CallError>) -> Resul
         // an error raised during commit.
         unsafe { pg_sys::AbortCurrentTransaction() };
     }
-    committed
+    committed.map(|()| value)
 }

@@ -467,16 +467,22 @@ mod tests {
         let mut queue = RingQueue::<CAP>::default();
         let messages = [
             LauncherMessage::Subscribe {
+                extension_oid: 42,
+                origin_xid: 1,
                 db_oid: 1,
                 subject: "s1".into(),
                 fn_name: "f1".into(),
             },
             LauncherMessage::Subscribe {
+                extension_oid: 42,
+                origin_xid: 1,
                 db_oid: 2,
                 subject: "s2".into(),
                 fn_name: "f2".into(),
             },
             LauncherMessage::Subscribe {
+                extension_oid: 42,
+                origin_xid: 1,
                 db_oid: 1,
                 subject: "s3".into(),
                 fn_name: "f3".into(),
@@ -539,6 +545,8 @@ mod tests {
         // non-prefix compaction that must not shrink the span capacity.
         for db in [1u32, 2, 1] {
             let msg = LauncherMessage::Subscribe {
+                extension_oid: 42,
+                origin_xid: 1,
                 db_oid: db,
                 subject: "s".into(),
                 fn_name: "f".into(),
@@ -566,14 +574,13 @@ mod tests {
         let mut sent = 0usize;
         for i in 0.. {
             let msg = LauncherMessage::Subscribe {
+                extension_oid: 42,
+                origin_xid: 1,
                 db_oid: 1,
                 subject: format!("s{i}"),
                 fn_name: "f".into(),
             };
-            if queue
-                .try_send(&postcard::to_stdvec(&msg).unwrap())
-                .is_err()
-            {
+            if queue.try_send(&postcard::to_stdvec(&msg).unwrap()).is_err() {
                 break;
             }
             sent += 1;
@@ -594,6 +601,8 @@ mod tests {
         const CAP: usize = 1024;
         let mut queue = RingQueue::<CAP>::default();
         let subscribe = LauncherMessage::Subscribe {
+            extension_oid: 42,
+            origin_xid: 1,
             db_oid: 1,
             subject: "s".into(),
             fn_name: "f".into(),
@@ -602,8 +611,12 @@ mod tests {
             db_oid: 1,
             status: ExtensionStatus::Exist,
         };
-        queue.try_send(&postcard::to_stdvec(&subscribe).unwrap()).unwrap();
-        queue.try_send(&postcard::to_stdvec(&exist).unwrap()).unwrap();
+        queue
+            .try_send(&postcard::to_stdvec(&subscribe).unwrap())
+            .unwrap();
+        queue
+            .try_send(&postcard::to_stdvec(&exist).unwrap())
+            .unwrap();
 
         let mut scratch = LauncherScratch::<CAP>::new();
         assert!(!scratch.drain_into(&mut queue));

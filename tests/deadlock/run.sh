@@ -15,16 +15,17 @@
 # Env knobs:
 #   PGVER            15 | 17                       (default 17)
 #   SKIP_INSTALL     1 to skip `cargo pgrx install` (and the identity guard)
-#   TESTS            glob(s) of tests/ scripts     (default: full set t00..t10)
+#   TESTS            glob(s) of tests/ scripts     (default: full set t00..t15)
 #   WATCHDOG_SECS    per-step watchdog seconds     (default 10)
 #   PER_TEST_TIMEOUT outer watchdog per test       (default 120)
 #   EXPECT_COMMIT    override the expected build short_commit (pre-fix baseline
 #                    runs only; default = `git rev-parse --short HEAD`)
 #
-# Default TESTS is the full set (t00..t10): the build-identity guard, the
+# Default TESTS is the full set (t00..t15): the build-identity guard, the
 # launcher/queue/deadlock tests, and the Phase 4/5 tests t07 (callback flood)
 # and t08 (request timeout). Both PASS on the completed branch and HANG on
 # pre-fix v2.1.0. t10 covers callback and commit failure rollback.
+# t11..t15 cover extension recreation and queued or pre-commit work.
 # Override TESTS to run a subset.
 #
 # The shared CARGO_TARGET_DIR is reused across worktrees; cargo's mtime-based

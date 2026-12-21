@@ -21,6 +21,12 @@ for callback ownership requirements and upgrade considerations.
 
 See [INSTALL.md](INSTALL.md) for instructions on how to install required system dependencies.
 
+> [!IMPORTANT]
+> Restart PostgreSQL after installing this update. Subscription control messages
+> now carry extension and transaction identities; the launcher, subscribers,
+> and SQL backends must use the same library version. `ALTER EXTENSION` alone
+> does not reload the preloaded library.
+
 ## 🛠️ PostgreSQL Configure options
 
 You can fine tune PostgreSQL build options:
