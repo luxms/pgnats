@@ -1,0 +1,145 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  packaging:
+    name: Packaging tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: python3 pkgBuild/test_package.py
+
+  postgres:
+    name: PostgreSQL ${{ matrix.pg }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['15', '16', '17', '18']
+    env:
+      PGVER: ${{ matrix.pg }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_TERM_COLOR: never
+      RUST_TEST_THREADS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Read locked tool versions
+        id: versions
+        run: |
+          echo "PGRX_HOME=$RUNNER_TEMP/pgrx" >> "$GITHUB_ENV"
+          python3 - <<'PY'
+          import os, pathlib, tomllib
+          manifest = tomllib.loads(pathlib.Path('Cargo.toml').read_text())
+          lock = tomllib.loads(pathlib.Path('Cargo.lock').read_text())
+          pgrx = next(p for p in lock['package'] if p['name'] == 'pgrx')
+          assert pgrx['source'].startswith('git+https://github.com/luxms/pgrx?')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('rust=' + manifest['package']['rust-version'], file=out)
+              print('pgrx=' + pgrx['source'].split('#')[1], file=out)
+          PY
+
+      - name: Install PostgreSQL and build dependencies
+        run: bash ci/github-setup.sh
+
+      - name: Install required Rust toolchain
+        env:
+          RUST_VERSION: ${{ steps.versions.outputs.rust }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup override set "$RUST_VERSION"
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+          rustc --version
+
+      - name: Restore build cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .ci-tools
+            target
+          key: ubuntu24-pg${{ matrix.pg }}-rust${{ steps.versions.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ubuntu24-pg${{ matrix.pg }}-rust${{ steps.versions.outputs.rust }}-${{ hashFiles('Cargo.lock') }}-
+
+      - name: Install matching Luxms cargo-pgrx and initialize PostgreSQL
+        id: setup
+        env:
+          PGRX_REVISION: ${{ steps.versions.outputs.pgrx }}
+        run: |
+          mkdir -p artifacts
+          cargo install cargo-pgrx --git https://github.com/luxms/pgrx \
+            --rev "$PGRX_REVISION" --version "$(cat .cargo-pgrx-version)" \
+            --locked --root "$PWD/.ci-tools"
+          export PATH="$PWD/.ci-tools/bin:$PATH"
+          echo "$PWD/.ci-tools/bin" >> "$GITHUB_PATH"
+          cargo pgrx --version
+          cargo pgrx init "--pg$PGVER" "/usr/lib/postgresql/$PGVER/bin/pg_config"
+          # Cached build.rs output must not report a previous checkout's commit.
+          touch build.rs
+
+      - name: Clippy
+        run: |
+          cargo clippy --locked --no-default-features \
+            --features "pg$PGVER,kv,object_store,sub" -- -D warnings \
+            2>&1 | tee artifacts/clippy.log
+
+      - name: Full Rust and pgrx test suite
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash ci/github-pgrx-tests.sh 2>&1 | tee artifacts/pgrx-tests.log
+
+      - name: All 16 worker regression scenarios
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          # The existing Linux harness runs initdb as postgres, and installs a
+          # production build after the pg_test build. Keep its identity guard.
+          sudo env PATH="$PATH" CARGO_HOME="$HOME/.cargo" \
+            RUSTUP_HOME="$HOME/.rustup" RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN" \
+            PGRX_HOME="$PGRX_HOME" CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
+            PGVER="$PGVER" PER_TEST_TIMEOUT=180 \
+            bash tests/deadlock/run.sh 2>&1 | tee artifacts/regressions.log
+          # CI requires every case to pass; SKIP is useful locally but not here.
+          python3 - <<'PY'
+          from pathlib import Path
+          lines = Path('artifacts/regressions.log').read_text().splitlines()
+          results = [line.split(maxsplit=3) for line in lines if line.startswith('RESULT ')]
+          expected = {p.stem for p in Path('tests/deadlock/tests').glob('t*.sh')}
+          assert len(results) == len(expected), results
+          assert {r[1] for r in results} == expected, results
+          assert all(r[2] == 'PASS' for r in results), results
+          PY
+
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tests-pg${{ matrix.pg }}
+          path: |
+            artifacts/*.log
+            tests/deadlock/.t*.out
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14

@@ -2,3 +2,5 @@
 
 /target
 /tests/certs
+/.ci-tools
+/artifacts
