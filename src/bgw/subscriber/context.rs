@@ -1,17 +1,20 @@
 use std::sync::Arc;
 
-use pgrx::bgworkers::BackgroundWorker;
+use pgrx::{bgworkers::BackgroundWorker, PgTryBuilder};
 
 use crate::{
     bgw::{
         notification::PgInstanceNotification,
         subscriber::{
             channel::WorkerChannels,
-            pg_api::{fetch_status, fetch_subject_with_callbacks, CallError, PgInstanceStatus},
-            InternalWorkerMessage, NatsConnectionState,
+            pg_api::{
+                fetch_status, fetch_subject_with_callbacks, run_in_transaction, CallError,
+                PgInstanceStatus,
+            },
+            NatsConnectionState,
         },
     },
-    config::Config,
+    config::{fetch_config, Config},
 };
 
 pub struct SubscriberContext {
@@ -82,26 +85,41 @@ impl SubscriberContext {
     }
 
     pub fn restore_state(&mut self, subscriptions_table_name: &str) -> anyhow::Result<()> {
-        let subs = BackgroundWorker::transaction(|| {
-            fetch_subject_with_callbacks(subscriptions_table_name)
-        })?;
+        let subs = run_in_transaction(|| {
+            fetch_subject_with_callbacks(subscriptions_table_name).map_err(CallError::Other)
+        })
+        .map_err(|err| anyhow::anyhow!("Failed to read subscriptions: {err:?}"))?;
 
         for (subject, fn_name) in subs {
-            self.channels
-                .send_control(InternalWorkerMessage::Subscribe {
-                    register: false,
-                    subject,
-                    fn_name,
-                });
+            // Restore on the main thread rather than queuing controls that
+            // could outlive the extension whose table supplied these rows.
+            self.handle_subscribe(Arc::from(subject), Arc::from(fn_name));
         }
 
         Ok(())
     }
 
-    /// Drops every subscription held in memory and, on a primary, subscribes
-    /// again to what the subscriptions table holds now.
-    pub fn reload_subscriptions(&mut self, subscriptions_table_name: &str) -> anyhow::Result<()> {
+    /// Drops the old subscriptions, reloads the committed server configuration,
+    /// and, on a primary, subscribes to the current catalog entries.
+    pub fn reload_subscriptions(
+        &mut self,
+        subscriptions_table_name: &str,
+        fdw_extension_name: &str,
+    ) -> anyhow::Result<()> {
         let _ = self.nats.unsubscribe_all();
+        // The validator's NewConfig can arrive before its CREATE SERVER commits.
+        // Re-read committed settings so reload never depends on that message.
+        let config = run_in_transaction(|| {
+            PgTryBuilder::new(|| Ok(fetch_config(fdw_extension_name)))
+                .catch_others(|error| {
+                    Err(CallError::Other(anyhow::anyhow!(
+                        "Failed to read server configuration: {error:?}"
+                    )))
+                })
+                .execute()
+        })
+        .map_err(|error| anyhow::anyhow!("Failed to reload server configuration: {error:?}"))?;
+        self.apply_config(config)?;
         if self.is_master() {
             self.restore_state(subscriptions_table_name)?;
         }
@@ -129,14 +147,20 @@ impl SubscriberContext {
         self.nats.unsubscribe_subject(subject);
     }
 
+    pub fn is_current_generation(&self, generation: u64) -> bool {
+        self.nats.is_current_generation(generation)
+    }
+
     pub fn handle_callback(
         &mut self,
+        generation: u64,
         subject: &str,
         data: Arc<[u8]>,
         db_name: &str,
         callback: impl Fn(&str, &[u8]) -> Result<(), CallError>,
     ) {
-        self.nats.run_callbacks(subject, db_name, data, callback);
+        self.nats
+            .run_callbacks(generation, subject, db_name, data, callback);
     }
 
     pub fn send_notification(&self) -> anyhow::Result<()> {

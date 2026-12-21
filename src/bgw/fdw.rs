@@ -67,10 +67,14 @@ pub fn fdw_validator<const N: usize>(
             .collect();
 
         let config = parse_config(&options);
+        let (extension_oid, origin_xid) =
+            crate::utils::extension_control_identity().unwrap_or_else(|err| pgrx::error!("{err}"));
 
         if let Err(err) = send_message_to_launcher_with_retry(
             launcher_bus,
             LauncherMessage::NewConfig {
+                extension_oid,
+                origin_xid,
                 // SAFETY: `MyDatabaseId` is a Postgres backend global which is initialized
                 // before extension code is executed. Postgres backends are single-threaded,
                 // and this variable is immutable after initialization.

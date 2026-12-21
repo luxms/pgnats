@@ -134,6 +134,18 @@ pub fn extension_oid(name: &str) -> Option<sys::Oid> {
     .flatten()
 }
 
+/// Identify the extension instance and the SQL transaction admitting a control.
+/// Call from a PostgreSQL backend while a transaction is active.
+pub fn extension_control_identity() -> anyhow::Result<(u32, u64)> {
+    let oid = extension_oid(crate::constants::EXTENSION_NAME)
+        .ok_or_else(|| anyhow::anyhow!("Extension 'pgnats' is not installed"))?;
+    // SAFETY: control producers run on the PostgreSQL backend thread inside
+    // the SQL statement's transaction. PostgreSQL owns and returns this scalar
+    // full transaction ID; no PostgreSQL allocation or pointer escapes.
+    let origin_xid = unsafe { sys::GetTopFullTransactionId() }.value;
+    Ok((oid.to_u32(), origin_xid))
+}
+
 /// Resolve precisely one bytea input, preserving SQL identifier boundaries.
 /// Both the function and its namespace must be controlled by superusers because
 /// the subscriber executes it with its own privileged identity.

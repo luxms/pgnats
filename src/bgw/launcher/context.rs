@@ -155,8 +155,19 @@ impl LauncherContext {
                     self.shutdown_worker(db_oid);
                 }
             },
-            LauncherMessage::NewConfig { db_oid, config } => {
-                match self.handle_new_config_message(db_oid, config, entry_point)? {
+            LauncherMessage::NewConfig {
+                db_oid,
+                extension_oid,
+                origin_xid,
+                config,
+            } => {
+                match self.handle_new_config_message(
+                    db_oid,
+                    extension_oid,
+                    origin_xid,
+                    config,
+                    entry_point,
+                )? {
                     Some(db_name) => {
                         log!(
                             context = "LAUNCHER",
@@ -174,10 +185,19 @@ impl LauncherContext {
             }
             LauncherMessage::Subscribe {
                 db_oid,
+                extension_oid,
+                origin_xid,
                 subject,
                 fn_name,
             } => {
-                self.handle_subscribe_message(db_oid, subject, fn_name, entry_point)?;
+                self.handle_subscribe_message(
+                    db_oid,
+                    extension_oid,
+                    origin_xid,
+                    subject,
+                    fn_name,
+                    entry_point,
+                )?;
                 debug!(
                     context = "LAUNCHER",
                     "Registered subscription: db_oid={}", db_oid
@@ -185,10 +205,19 @@ impl LauncherContext {
             }
             LauncherMessage::Unsubscribe {
                 db_oid,
+                extension_oid,
+                origin_xid,
                 subject,
                 fn_name,
             } => {
-                self.handle_unsubscribe_message(db_oid, subject, fn_name, entry_point)?;
+                self.handle_unsubscribe_message(
+                    db_oid,
+                    extension_oid,
+                    origin_xid,
+                    subject,
+                    fn_name,
+                    entry_point,
+                )?;
                 debug!(
                     context = "LAUNCHER",
                     "Removed subscription: db_oid={}", db_oid
@@ -236,13 +265,19 @@ impl LauncherContext {
     pub fn handle_new_config_message(
         &mut self,
         db_oid: u32,
+        extension_oid: u32,
+        origin_xid: u64,
         config: Config,
         entry_point: &str,
     ) -> Result<Option<String>, DispatchError> {
         if self.workers.contains_key(&db_oid) {
             self.enqueue_control(
                 db_oid,
-                SubscriberMessage::NewConfig { config },
+                SubscriberMessage::NewConfig {
+                    extension_oid,
+                    origin_xid,
+                    config,
+                },
                 ControlKind::Config,
             )?;
 
@@ -261,13 +296,20 @@ impl LauncherContext {
     pub fn handle_subscribe_message(
         &mut self,
         db_oid: u32,
+        extension_oid: u32,
+        origin_xid: u64,
         subject: String,
         fn_name: String,
         entry_point: &str,
     ) -> Result<(), DispatchError> {
         self.enqueue_control_for(
             db_oid,
-            SubscriberMessage::Subscribe { subject, fn_name },
+            SubscriberMessage::Subscribe {
+                extension_oid,
+                origin_xid,
+                subject,
+                fn_name,
+            },
             ControlKind::Subscribe,
             entry_point,
             true,
@@ -277,6 +319,8 @@ impl LauncherContext {
     pub fn handle_unsubscribe_message(
         &mut self,
         db_oid: u32,
+        extension_oid: u32,
+        origin_xid: u64,
         subject: String,
         fn_name: String,
         entry_point: &str,
@@ -286,7 +330,12 @@ impl LauncherContext {
         // call).
         self.enqueue_control_for(
             db_oid,
-            SubscriberMessage::Unsubscribe { subject, fn_name },
+            SubscriberMessage::Unsubscribe {
+                extension_oid,
+                origin_xid,
+                subject,
+                fn_name,
+            },
             ControlKind::Unsubscribe,
             entry_point,
             false,
@@ -302,7 +351,11 @@ impl LauncherContext {
     }
 
     #[cfg(any(test, feature = "pg_test"))]
-    pub fn handle_change_status(&mut self, db_oid: u32, is_master: bool) -> Result<(), DispatchError> {
+    pub fn handle_change_status(
+        &mut self,
+        db_oid: u32,
+        is_master: bool,
+    ) -> Result<(), DispatchError> {
         self.enqueue_control(
             db_oid,
             SubscriberMessage::ChangeStatus { is_master },
@@ -488,7 +541,9 @@ impl LauncherContext {
         }
 
         let entry = self.workers.get_mut(&db_oid).ok_or_else(|| {
-            DispatchError::Failed(anyhow::anyhow!("no background worker for database {db_oid}"))
+            DispatchError::Failed(anyhow::anyhow!(
+                "no background worker for database {db_oid}"
+            ))
         })?;
         let seq = self.seq;
         self.seq = self.seq.saturating_add(1);
