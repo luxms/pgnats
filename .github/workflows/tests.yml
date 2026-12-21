@@ -145,6 +145,12 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      - name: Restore build-cache ownership after the root harness
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" \
+            "$CARGO_TARGET_DIR" "$HOME/.cargo/registry" "$HOME/.cargo/git"
+
       - name: Save build cache even when a test fails
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
