@@ -25,11 +25,11 @@ use crate::{
 
 pub(super) const LAUNCHER_CTX: &str = "LAUNCHER";
 
-// The shm_mq send wait event was renamed in PostgreSQL 16; pick the constant
+// The shm_mq send wait event was renamed in PostgreSQL 17; pick the constant
 // for the built major version so `pg_stat_activity` reports the right event.
-#[cfg(feature = "pg15")]
+#[cfg(any(feature = "pg15", feature = "pg16"))]
 const ENQUEUE_WAIT_EVENT: u32 = sys::WaitEventIPC::WAIT_EVENT_MQ_SEND;
-#[cfg(not(feature = "pg15"))]
+#[cfg(any(feature = "pg17", feature = "pg18"))]
 const ENQUEUE_WAIT_EVENT: u32 = sys::WaitEventIPC::WAIT_EVENT_MESSAGE_QUEUE_SEND;
 
 /// A bounded span into [`LauncherScratch`]'s byte arena.
@@ -428,11 +428,7 @@ fn add_subscribe_workers(
 
 #[cfg(test)]
 mod tests {
-    use super::{retry_loop, EnqueueError, LauncherScratch};
-    use crate::bgw::{
-        launcher::{context::DispatchError, message::LauncherMessage},
-        ring_queue::RingQueue,
-    };
+    use super::{retry_loop, EnqueueError};
 
     #[test]
     fn test_retry_loop_returns_full_on_deadline() {
@@ -462,6 +458,31 @@ mod tests {
     }
 
     #[test]
+    fn test_overload_sqlstate_is_53400() {
+        // `enqueue_result` raises ERRCODE_CONFIGURATION_LIMIT_EXCEEDED for the
+        // overload cases; PostgreSQL encodes SQLSTATE 53400 as 0x40C5 == 16581.
+        assert_eq!(
+            pgrx::PgSqlErrorCode::ERRCODE_CONFIGURATION_LIMIT_EXCEEDED as i32,
+            16581
+        );
+    }
+}
+
+// dispatch() reports malformed messages and failed deliveries through PostgreSQL
+// logging. Its tests must run inside a backend; a standalone Linux test binary
+// cannot resolve those backend symbols, even when the warning path is not taken.
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
+mod launcher_dispatch_tests {
+    use pgrx::pg_test;
+
+    use super::LauncherScratch;
+    use crate::bgw::{
+        launcher::{context::DispatchError, message::LauncherMessage},
+        ring_queue::RingQueue,
+    };
+
+    #[pg_test]
     fn test_dispatch_skips_blocked_worker_but_continues_others() {
         const CAP: usize = 1024;
         let mut queue = RingQueue::<CAP>::default();
@@ -522,17 +543,7 @@ mod tests {
         assert_eq!(scratch.spans.len(), 0);
     }
 
-    #[test]
-    fn test_overload_sqlstate_is_53400() {
-        // `enqueue_result` raises ERRCODE_CONFIGURATION_LIMIT_EXCEEDED for the
-        // overload cases; PostgreSQL encodes SQLSTATE 53400 as 0x40C5 == 16581.
-        assert_eq!(
-            pgrx::PgSqlErrorCode::ERRCODE_CONFIGURATION_LIMIT_EXCEEDED as i32,
-            16581
-        );
-    }
-
-    #[test]
+    #[pg_test]
     fn test_compact_keep_preserves_span_capacity() {
         const CAP: usize = 1024;
         let max_spans = CAP / crate::bgw::ring_queue::HEADER_SIZE;
@@ -594,7 +605,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[pg_test]
     fn test_dispatch_always_processes_lifecycle_after_defer() {
         use crate::bgw::launcher::message::ExtensionStatus;
 
