@@ -35,7 +35,10 @@ use crate::{
             context::SubscriberContext,
             message::{InternalWorkerMessage, SubscriberMessage},
             nats::NatsConnectionState,
-            pg_api::{call_function, delete_subject_callback, insert_subject_callback},
+            pg_api::{
+                call_function, delete_subject_callback, insert_subject_callback,
+                run_in_transaction,
+            },
         },
         LAUNCHER_MESSAGE_BUS, SUBSCRIPTIONS_TABLE_NAME,
     },
@@ -493,7 +496,7 @@ fn handle_internal_message(
             );
 
             ctx.handle_callback(&subject, data, db_name, |callback, data| {
-                BackgroundWorker::transaction(|| call_function(callback, data))
+                run_in_transaction(|| call_function(callback, data))
             });
         }
         InternalWorkerMessage::UnsubscribeSubject { subject, reason } => {

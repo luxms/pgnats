@@ -26,6 +26,7 @@ tests/deadlock/
     t07_callback_flood.sh                   bounded memory / control resumes (C/J)
     t08_request_timeout.sh                  nats_request_* timeout clamp (D)
     t09_missing_worker_subscribe.sh         no silent loss for a dead worker
+    t10_callback_failure_rollback.sh        failed callback / commit rolled back
     t11_extension_recreate.sh               DROP/CREATE EXTENSION drops old subscriptions
 src/pg_tests/queue_interface_tests.rs       #[pg_test] units for the frozen
                                             `try_recv_into` / `dsm_queue_size`
@@ -125,8 +126,8 @@ Each test branches on the launcher's wait state: if `MessageQueueSend` /
 absent (fixed) it asserts the fixed outcome (completion / dispatch / 53400) and
 passes. It never fails merely because the pre-fix wait state is absent.
 
-The **default `TESTS` is the full set** (`t00..t09`), including the Phase 4/5
-tests (`t07`, `t08`). Override `TESTS` to run a subset:
+The **default `TESTS` is the full set** (`t00..t10`), including the Phase 4/5
+tests (`t07`, `t08`) and callback rollback (`t10`). Override `TESTS` to run a subset:
 
 ```bash
 -e TESTS='/work/pgnats/tests/deadlock/tests/t*.sh'
