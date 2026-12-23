@@ -66,16 +66,33 @@ cargo pgrx package --no-default-features --features kv sub
 
 ## 🧪 Tests
 
-> [!WARNING]
-> Before starting the test, NATS-Server should be started on a local host with port 4222.
+The [GitHub Tests workflow](.github/workflows/tests.yml) runs on pull requests,
+pushes to `main`, and manual dispatch. Each PostgreSQL 15–18 job uses the Rust
+version from `Cargo.toml` and the Luxms cargo-pgrx revision from `Cargo.lock`,
+then runs Clippy, the full Rust/pgrx suite (including queue-interface tests),
+and all 16 [worker regression scenarios](tests/deadlock/README.md). Packaging
+tests run in a separate job. Logs are retained as workflow artifacts for 14 days.
 
-> [!WARNING]
-> You need docker installed for integration testing.
+> [!NOTE]
+> GitHub tests use upstream PostgreSQL on Ubuntu. Vendor-specific PostgreSQL
+> builds and RPM/DEB distribution checks remain in GitLab CI.
+
+> [!IMPORTANT]
+> Before running the Rust/pgrx tests locally, start NATS with JetStream enabled
+> on `127.0.0.1:4222` (`nats-server -js`). The worker regression harness starts
+> its own broker and uses disposable Linux PostgreSQL clusters.
 
 **Run all tests**
 ```sh
-cargo pgrx test
+cargo pgrx test pg15 --no-default-features --features pg15,kv,object_store,sub,launcher-fix --cargo=--locked
+python3 pkgBuild/test_package.py
+# On a disposable Linux builder with the required tools installed:
+sudo -E env PGVER=15 bash tests/deadlock/run.sh
 ```
+
+Select `pg16`, `pg17`, or `pg18` and the matching feature/`PGVER` to test another
+supported major. The GitHub workflow requires every regression case to report
+`PASS`, including the installed-build identity check; skipped cases fail CI.
 
 ## 🦀 Minimum supported Rust version
 

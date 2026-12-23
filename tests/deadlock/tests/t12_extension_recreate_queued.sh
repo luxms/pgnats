@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# An old-generation subscribe queued while the worker is stopped must not
+# An old-generation subscribe queued while a callback is blocked must not
 # resurrect an old callback in the replacement extension's catalog or memory.
 set -uo pipefail
 source "$(dirname "$0")/../lib.sh"
@@ -7,22 +7,28 @@ TEST_NAME="t12_extension_recreate_queued"
 MESSAGES="${MESSAGES:-20}"
 DEADLINE="${DEADLINE:-20}"
 WORKER_PID=""
-WORKER_STOPPED=0
+LOCKER_PID=""
 cleanup() {
-    if [ "$WORKER_STOPPED" = "1" ]; then
-        kill -CONT "$WORKER_PID" 2>/dev/null || true
-    fi
     stop_cluster
+    if [ -n "$LOCKER_PID" ]; then wait "$LOCKER_PID" 2>/dev/null || true; fi
 }
 start_cluster
 trap cleanup EXIT
 setup_extension
-psql_run <<'SQL' >/dev/null || finish ERROR "callback setup failed"
+psql_run <<SQL >/dev/null || finish ERROR "callback setup failed"
 CREATE TABLE public.received (cb text NOT NULL, payload text NOT NULL);
-CREATE FUNCTION public.old_cb(bytea) RETURNS void LANGUAGE sql AS
-  $$ INSERT INTO public.received VALUES ('old', convert_from($1, 'UTF8')) $$;
+CREATE FUNCTION public.old_cb(b bytea) RETURNS void LANGUAGE plpgsql AS \$\$
+BEGIN
+  IF convert_from(b, 'UTF8') = 'block' THEN
+    PERFORM pg_advisory_lock($BARRIER_KEY);
+    PERFORM pg_advisory_unlock($BARRIER_KEY);
+    RETURN;
+  END IF;
+  INSERT INTO public.received VALUES ('old', convert_from(b, 'UTF8'));
+END
+\$\$;
 CREATE FUNCTION public.new_cb(bytea) RETURNS void LANGUAGE sql AS
-  $$ INSERT INTO public.received VALUES ('new', convert_from($1, 'UTF8')) $$;
+  \$\$ INSERT INTO public.received VALUES ('new', convert_from(\$1, 'UTF8')) \$\$;
 SQL
 probe_callback() {
     local cb="$1" deadline=$(( $(date +%s) + DEADLINE ))
@@ -39,28 +45,34 @@ probe_callback old || finish FAIL "old callback never became active"
 psql_run -c 'TRUNCATE public.received;' >/dev/null || finish ERROR "warmup cleanup failed"
 WORKER_PID="$(psql_q -c "SELECT pid FROM pg_stat_activity WHERE backend_type LIKE 'pgnats_bgw_subscriber_%' ORDER BY pid LIMIT 1;")"
 [ -n "$WORKER_PID" ] || finish ERROR "could not find worker pid"
-# SIGSTOP prevents the queued control request from being processed before the
-# recreation. Confirm the OS stopped it before sending the request.
-WORKER_STOPPED=1
-kill -STOP "$WORKER_PID" || finish ERROR "could not stop worker"
-stop_deadline=$(( $(date +%s) + DEADLINE ))
-while [ "$(date +%s)" -lt "$stop_deadline" ]; do
-    state="$(ps -o stat= -p "$WORKER_PID")"
-    [[ "$state" == *T* ]] && break
+# Hold the main thread at an observed callback boundary, without suspending
+# arbitrary catalog work or lightweight-lock holders with SIGSTOP.
+start_barrier_locker LOCKER_PID
+barrier_deadline=$(( $(date +%s) + DEADLINE ))
+held=0
+while [ "$(date +%s)" -lt "$barrier_deadline" ]; do
+    held="$(psql_q -c "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted AND classid = 0 AND objid = $BARRIER_KEY AND objsubid = 1;")"
+    [ "${held:-0}" -gt 0 ] && break
     sleep 0.1
- done
-[[ "${state:-}" == *T* ]] || finish ERROR "worker did not stop"
+done
+[ "${held:-0}" -gt 0 ] || finish ERROR "callback barrier was not acquired"
+psql_run -c "SELECT nats_publish_text('queued.sub', 'block');" >/dev/null || finish ERROR "blocking publish failed"
+wait_for_wait_event 'pgnats_bgw_subscriber_%' advisory "$DEADLINE" \
+    || finish FAIL "worker never reached the callback barrier"
+log "old callback is waiting on the observed barrier"
 psql_run -c "SELECT nats_subscribe('queued.sub', 'old_cb(bytea)'::regprocedure::oid);" >/dev/null \
     || finish ERROR "could not enqueue old subscribe"
 psql_run <<SQL >/dev/null || finish ERROR "recreating extension failed"
 BEGIN;
+SET LOCAL statement_timeout = '10s';
 DROP EXTENSION pgnats CASCADE;
 CREATE EXTENSION pgnats;
 CREATE SERVER nats_srv FOREIGN DATA WRAPPER pgnats_fdw OPTIONS (host '$NATS_HOST', port '$NATS_PORT');
 COMMIT;
 SQL
-kill -CONT "$WORKER_PID" || finish ERROR "could not resume worker"
-WORKER_STOPPED=0
+release_barrier || finish ERROR "could not release callback barrier"
+wait "$LOCKER_PID" || finish ERROR "callback barrier locker failed"
+LOCKER_PID=""
 psql_run -c "SELECT nats_subscribe('queued.sub', 'new_cb(bytea)'::regprocedure::oid);" >/dev/null \
     || finish ERROR "new subscribe failed"
 probe_callback new || finish FAIL "new callback never became active"

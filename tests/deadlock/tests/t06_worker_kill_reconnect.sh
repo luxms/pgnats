@@ -54,9 +54,25 @@ if [ -z "$WORKER_PID" ]; then
     finish ERROR "could not find worker pid"
 fi
 log "SIGKILL worker pid $WORKER_PID"
-kill -9 "$WORKER_PID" 2>/dev/null || true
+kill -9 "$WORKER_PID" 2>/dev/null \
+    || finish ERROR "could not kill the selected worker"
 
-# Release the barrier (its locker is unaffected by the worker's death).
+# SIGKILL of a shared-memory worker can make the postmaster restart all
+# backends. Wait for SQL readiness instead of mistaking a refused connection
+# during crash recovery for a successful, nonblocking subscribe.
+local_deadline=$(( $(date +%s) + DEADLINE ))
+ready=0
+while [ "$(date +%s)" -lt "$local_deadline" ]; do
+    rc="$(psql_watch 2 postgres 'SELECT 1;')"
+    rc="${rc##*$'\n'}"
+    if [ "$rc" = "0" ]; then ready=1; break; fi
+    sleep 0.3
+done
+if [ "$ready" != "1" ]; then
+    finish FAIL "PostgreSQL did not accept SQL after the worker crash"
+fi
+
+# Release an existing locker, or reap it if crash recovery terminated it.
 release_barrier
 wait "$LOCKER_PID" 2>/dev/null || true
 
@@ -69,10 +85,14 @@ if [ "$rc" = "124" ]; then
     dump_wait_events
     finish HANG "launcher did not recover after worker kill (bus lock still held)"
 fi
+if [ "$rc" != "0" ]; then
+    finish FAIL "recovery subscribe failed (rc=$rc)"
+fi
 log "launcher recovered after worker kill (subscribe completed)"
 
 # Recovery invariant 2: a config change restarts a worker (a NEW pid).
-psql_run -c "ALTER SERVER nats_srv OPTIONS (SET port '$NATS_PORT');" >/dev/null
+psql_run -c "ALTER SERVER nats_srv OPTIONS (SET port '$NATS_PORT');" >/dev/null \
+    || finish FAIL "ALTER SERVER failed after crash recovery"
 local_deadline=$(( $(date +%s) + 20 ))
 NEW_PID=""
 while [ "$(date +%s)" -lt "$local_deadline" ]; do
@@ -87,13 +107,17 @@ fi
 log "new worker started after config change (pid $NEW_PID)"
 
 # Recovery invariant 3: the new worker actually delivers a callback.
-psql_run -c "SELECT nats_subscribe('recov.b', 'echo_cb(bytea)'::regprocedure::oid);" >/dev/null
+psql_run -c "SELECT nats_subscribe('recov.b', 'echo_cb(bytea)'::regprocedure::oid);" >/dev/null \
+    || finish FAIL "callback subscription failed after crash recovery"
 wait_for_subscription 'recov.b' 15 \
     || { dump_wait_events; finish FAIL "recov.b never installed on the new worker"; }
-psql_run -c "SELECT nats_publish_text('recov.b', 'hello');" >/dev/null
 local_deadline=$(( $(date +%s) + DEADLINE ))
 got=""
 while [ "$(date +%s)" -lt "$local_deadline" ]; do
+    # A catalog row precedes asynchronous NATS subscription readiness. Probe
+    # delivery within the deadline; Core NATS does not replay an early publish.
+    psql_run -c "SELECT nats_publish_text('recov.b', 'hello');" >/dev/null \
+        || finish FAIL "recovery publish failed"
     got="$(psql_q -c "SELECT encode(payload, 'escape') FROM public.received ORDER BY id DESC LIMIT 1;")"
     if [ "$got" = "hello" ]; then break; fi
     sleep 0.3
